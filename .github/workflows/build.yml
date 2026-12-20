@@ -459,4 +459,61 @@ jobs:
         run: |
           python3 - <<'PY'
           p = "android/app/src/main/AndroidManifest.xml"
-   
+          s = open(p, encoding="utf-8").read()
+          perms = """    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+          """
+          s = s.replace("<application", perms + "\n    <application", 1)
+          svc = '    <service android:name=".MusicService" android:exported="false" android:foregroundServiceType="mediaPlayback" />\n'
+          s = s.replace("</application>", svc + "    </application>", 1)
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+          R=android/app/src/main/res
+          # background colour taken from the logo itself, so the icon fills the whole shape
+          BG=$(convert icon.src -crop 1x1+130+130 +repage txt:- | grep -o '#[0-9A-Fa-f]\{6\}' | head -1)
+          BG=${BG:-#06101F}
+          echo "Icon background: $BG"
+          mkdir -p $R/values $R/mipmap-anydpi-v26 $R/drawable
+          cat > $R/values/ic_launcher_background.xml <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">$BG</color>
+          </resources>
+          EOF
+          for n in ic_launcher ic_launcher_round; do
+          cat > $R/mipmap-anydpi-v26/$n.xml <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
+          done
+          # square centre of the logo (rounded corners cut off) for the icon layers
+          convert icon.src -crop 800x800+112+112 +repage icon.core.png
+          # name:legacy size:adaptive canvas:logo size inside it (logo kept small and fully inside the circle)
+          for spec in mdpi:48:108:58 hdpi:72:162:87 xhdpi:96:216:117 xxhdpi:144:324:175 xxxhdpi:192:432:233; do
+            IFS=: read d legacy canvas fg <<< "$spec"
+            mkdir -p $R/mipmap-$d
+            for n in ic_launcher ic_launcher_round; do
+              convert icon.core.png -resize ${legacy}x${legacy} $R/mipmap-$d/$n.png
+            done
+            convert icon.core.png -resize ${fg}x${fg} -background none -gravity center -extent ${canvas}x${canvas} $R/mipmap-$d/ic_launcher_foreground.png
+          done
+          # white logo shape for the notification status icon
+          convert icon.core.png -resize 96x96 -colorspace Gray -level 10%,35% -write mpr:g +delete \( mpr:g -fill white -colorize 100 \) mpr:g -compose CopyOpacity -composite $R/drawable/ic_stat.png
+
+      - name: Sync web files
+        run: npx cap sync android
+
+      - name: Build APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rangtaal-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
