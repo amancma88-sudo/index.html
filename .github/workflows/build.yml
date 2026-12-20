@@ -26,7 +26,14 @@ jobs:
       - name: Create project files
         run: |
           mkdir -p www
-          cp index.html www/index.html
+          HTML=$(ls -1 *.html 2>/dev/null | head -1)
+          if [ -z "$HTML" ]; then echo "ERROR: repo me koi .html file nahi mili. Rangtaal ki html file upload karo."; ls -la; exit 1; fi
+          echo "Using $HTML"
+          cp "$HTML" www/index.html
+          ICON=$(ls -1 *.jpg *.jpeg *.png 2>/dev/null | head -1)
+          if [ -z "$ICON" ]; then echo "ERROR: repo me icon image (jpg/png) nahi mili."; ls -la; exit 1; fi
+          echo "Using $ICON"
+          cp "$ICON" icon.src
           cat > package.json <<'EOF'
           {
             "name": "rangtaal",
@@ -188,7 +195,7 @@ jobs:
             d=${pair%%:*}; sz=${pair##*:}
             mkdir -p $R/mipmap-$d
             for n in ic_launcher ic_launcher_round ic_launcher_foreground; do
-              convert icon.jpg -resize ${sz}x${sz} $R/mipmap-$d/$n.png
+              convert icon.src -resize ${sz}x${sz} $R/mipmap-$d/$n.png
             done
           done
 
