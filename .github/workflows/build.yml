@@ -55,6 +55,114 @@ jobs:
           }
           EOF
 
+      - name: Patch the app (singer picker and more singers)
+        run: |
+          python3 - <<'PY'
+          import re
+
+          P = "www/index.html"
+          s = open(P, encoding="utf-8").read()
+
+
+          def patch(name, pattern, repl, regex=False):
+              """Apply one change. If the page looks different, skip it instead of breaking the build."""
+              global s
+              if regex:
+                  m = re.search(pattern, s, re.S)
+                  if not m:
+                      print("SKIP  " + name)
+                      return False
+                  s = s[:m.start()] + (repl(m) if callable(repl) else repl) + s[m.end():]
+              else:
+                  if pattern not in s:
+                      print("SKIP  " + name)
+                      return False
+                  s = s.replace(pattern, repl, 1)
+              print("OK    " + name)
+              return True
+
+
+          # ---------- 1. more singers in the first-open picker (change MIN / MAX here) ----------
+          LANG = """const LANG={
+           Hindi:['Arijit Singh','Kishore Kumar','Lata Mangeshkar','Shreya Ghoshal','A R Rahman','Mohammed Rafi','Sonu Nigam','Atif Aslam','Jubin Nautiyal','Neha Kakkar','Armaan Malik','Darshan Raval','Udit Narayan','Kumar Sanu','Alka Yagnik','Asha Bhosle','Badshah','Yo Yo Honey Singh','Vishal Mishra','Himesh Reshammiya','Sunidhi Chauhan','Shankar Mahadevan','Mohit Chauhan','KK','Rahat Fateh Ali Khan','Amit Trivedi','Anuv Jain','Raftaar'],
+           English:['Taylor Swift','Ed Sheeran','The Weeknd','Billie Eilish','Justin Bieber','Dua Lipa','Ariana Grande','Bruno Mars','Post Malone','Imagine Dragons','Coldplay','Eminem','Selena Gomez','Shawn Mendes','Harry Styles','Charlie Puth','Adele','Sia','Alan Walker','Maroon 5'],
+           Punjabi:['Diljit Dosanjh','AP Dhillon','Karan Aujla','Sidhu Moose Wala','B Praak','Guru Randhawa','Jass Manak','Sharry Maan','Gippy Grewal','Ammy Virk','Harrdy Sandhu','Jassie Gill','Babbu Maan','Gurdas Maan','Amrinder Gill','Satinder Sartaaj','Mankirt Aulakh','Shubh','Parmish Verma','Garry Sandhu'],
+           Tamil:['Anirudh Ravichander','A R Rahman','Sid Sriram','Yuvan Shankar Raja','Harris Jayaraj','Ilaiyaraaja','G V Prakash Kumar','Hiphop Tamizha','Santhosh Narayanan','D Imman','Dhanush','Vijay Antony','S P Balasubrahmanyam','Chinmayi','Karthik','Haricharan','Hariharan','Sean Roldan','Ghibran','Shreya Ghoshal'],
+           Telugu:['Devi Sri Prasad','Thaman S','Sid Sriram','M M Keeravani','Anurag Kulkarni','Armaan Malik','Rahul Sipligunj','Kaala Bhairava','Ramya Behara','Mangli','Revanth','Shreya Ghoshal','Chinmayi','Sunitha','Geetha Madhuri','Yazin Nizar','S P Balasubrahmanyam','Anirudh Ravichander','Hemachandra','Sri Krishna'],
+           Bengali:['Anupam Roy','Arijit Singh','Shreya Ghoshal','Rupam Islam','Anirban Bhattacharya','Shaan','Armaan Malik','Kumar Sanu','Lopamudra Mitra','Nachiketa Chakraborty','Ujjaini Mukherjee','Iman Chakraborty','Jeet Gannguli','Anindya Chatterjee','Timir Biswas','Ishan Mitra','Kaushiki Chakraborty','Anwesha Dutta Gupta','Nikhita Gandhi'],
+           Bhojpuri:['Pawan Singh','Khesari Lal Yadav','Shilpi Raj','Ritesh Pandey','Neelkamal Singh','Dinesh Lal Yadav','Arvind Akela Kallu','Priyanka Singh','Kalpana Patowary','Indu Sonali','Ankush Raja','Samar Singh','Alok Kumar','Manoj Tiwari','Tuntun Yadav','Awadhesh Premi Yadav','Amrita Dixit','Khushboo Jain','Rakesh Mishra','Gunjan Singh'],
+           Haryanvi:['Sapna Choudhary','Gulzaar Chhaniwala','Masoom Sharma','Renuka Panwar','Sumit Goswami','Diler Kharkiya','Ajay Hooda','Raju Punjabi','Pranjal Dahiya','Amit Saini Rohtakiya','Khushi Baliyan','Ruchika Jangid','Manjeet Panchal','KD','Mukesh Jaji','Vijay Varma','Sonika Singh','Aman Jaji','Kaka','Anjali Raghav']};
+          const MIN=5,MAX=10,images={};"""
+          have_lists = patch("singer lists", r"const LANG=\{.*?\};\s*const MAX=5,images=\{\};", LANG, regex=True)
+
+          if have_lists:
+              patch("suggestion count",
+                    "names=[...new Set([0,1,2,3,4].flatMap(n=>lists.map(a=>a[n])))]",
+                    "names=[...new Set(Array.from({length:30},(_,n)=>n).flatMap(n=>lists.map(a=>a[n])).filter(Boolean))]")
+
+              # ---------- 2. step 2 of the picker: at least MIN singers, any singer can be typed in ----------
+              STEP2 = r"""names.push(...[...singers].filter(s=>!names.includes(s)));
+                const count=el('span'),byName=new Map();
+                const note=()=>count.textContent=`${singers.size} picked · choose at least ${MIN} (up to ${MAX})`;
+                const mk=n=>{const b=chip(n,singers.has(n),()=>{singers.has(n)?singers.delete(n):singers.size<MAX&&singers.add(n);note();return singers.has(n)}),i_=el('i',n[0]);b.prepend(i_);photoFor(n,i_);byName.set(n.toLowerCase(),[n,b]);return b};
+                const row=el('div'),inp=el('input'),add=el('button','Add');
+                row.style.cssText='display:flex;gap:8px;flex:1 1 100%;width:100%;min-width:0';
+                inp.placeholder='Type any singer name';inp.setAttribute('aria-label','Add a singer');
+                inp.style.cssText='flex:1;width:0;min-width:0;padding:10px 14px;border-radius:99px;border:1px solid #ffffff33;background:#ffffff12;color:#fff;font:inherit';
+                add.type='button';
+                add.onclick=()=>{const n=inp.value.trim().replace(/\s+/g,' ');if(!n)return;inp.value='';
+                 let hit=byName.get(n.toLowerCase());
+                 if(!hit){row.after(mk(n));hit=byName.get(n.toLowerCase())}
+                 if(singers.size<MAX)singers.add(hit[0]);
+                 hit[1].setAttribute('aria-pressed',singers.has(hit[0]));
+                 note()};
+                inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();add.click()}};
+                row.append(inp,add);
+                frame('Pick your favourite singers','',[row,...names.map(mk)],['Back',step1],'Done',()=>{
+                 cfg.langs=[...langs];cfg.singers=[...singers];save('rt',cfg);try{localStorage.setItem('rtPick2','1')}catch{}window.__rtMust=0;d.close();tune();page('home');
+                },()=>singers.size>=MIN);"""
+              patch("singer picker step",
+                    r"for\(const s of singers\)if\(!names\.includes\(s\)\)singers\.delete\(s\);.*?\},\(\)=>true\);",
+                    STEP2, regex=True)
+
+              # no Skip until the minimum is reached
+              patch("hide Skip",
+                    "c.append(...chips);l.onclick=back[1];",
+                    "c.append(...chips);l.onclick=back[1];if(back[0]==='Skip'&&(cfg.singers||[]).length<MIN)l.style.visibility='hidden';")
+
+              # closing the picker (back swipe) before the minimum opens it again
+              patch("keep asking until minimum",
+                    r"function ask\(\)\{\s*const d=sheet\(\),langs=new Set\(cfg\.langs\|\|\['Hindi'\]\),singers=new Set\(cfg\.singers\|\|\[\]\);",
+                    lambda m: m.group(0).replace("singers=new Set(cfg.singers||[])", "singers=new Set(cfg.langs?(cfg.singers||[]):[])") + "\n d.addEventListener('close',()=>{if(window.__rtMust&&(cfg.singers||[]).length<MIN)setTimeout(ask,350)});",
+                    regex=True)
+
+              # show it when the app opens: first time, or once after this update
+              patch("open picker at start",
+                    "if(!cfg.langs)ask();",
+                    "{let seen=1;try{seen=localStorage.getItem('rtPick2')}catch{}if(!cfg.langs||(cfg.singers||[]).length<5||!seen){window.__rtMust=1;ask()}}")
+
+          else:
+              print("SKIP  picker changes (page is different from expected)")
+
+          # ---------- 3. more singers on the home screen, your picks first ----------
+          HOME = ("const SINGERS=['Arijit Singh','Shreya Ghoshal','Kishore Kumar','Lata Mangeshkar','Mohammed Rafi','Sonu Nigam','Atif Aslam','Jubin Nautiyal','Neha Kakkar','A R Rahman',"
+                  "'Armaan Malik','Darshan Raval','Udit Narayan','Kumar Sanu','Alka Yagnik','Asha Bhosle','Yo Yo Honey Singh','Himesh Reshammiya','Sunidhi Chauhan','Shankar Mahadevan','Mohit Chauhan','Rahat Fateh Ali Khan','Amit Trivedi',"
+                  "'Diljit Dosanjh','AP Dhillon','Karan Aujla','Sidhu Moose Wala','Guru Randhawa','Anirudh Ravichander','Sid Sriram',"
+                  "'Taylor Swift','The Weeknd','Ed Sheeran','Justin Bieber','Billie Eilish','Dua Lipa','Ariana Grande','Bruno Mars','Post Malone','Imagine Dragons','Coldplay','Eminem'];")
+          patch("home singer list", r"const SINGERS=\[.*?\];", HOME, regex=True)
+          patch("home shows your picks first",
+                "SINGERS.forEach(n=>",
+                "[...new Set([...(cfg.singers||[]),...SINGERS])].forEach(n=>")
+
+          # two scrolling rows instead of a very long grid
+          css = "<style>.singers{grid-template-columns:none!important;grid-template-rows:repeat(2,auto);grid-auto-flow:column;grid-auto-columns:96px;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.singers::-webkit-scrollbar{display:none}.singers button span{max-width:92px;text-align:center}</style>\n"
+          i = s.rfind("</body>")
+          s = s[:i] + css + s[i:] if i >= 0 else s + css
+          print("OK    singer rows style")
+
+          open(P, "w", encoding="utf-8").write(s)
+          PY
+
       - name: Connect the web page to notification controls
         run: |
           cat > bridge.js <<'EOF'
@@ -194,12 +302,17 @@ jobs:
 
           import android.Manifest;
           import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
+          import android.os.PowerManager;
+          import android.provider.Settings;
           import android.view.Window;
           import android.view.WindowManager;
+          import android.webkit.RenderProcessGoneDetail;
           import android.webkit.WebView;
 
           import androidx.core.content.ContextCompat;
@@ -208,21 +321,95 @@ jobs:
           import androidx.core.view.WindowInsetsControllerCompat;
 
           import com.getcapacitor.BridgeActivity;
+          import com.getcapacitor.BridgeWebViewClient;
 
           public class MainActivity extends BridgeActivity {
               static WebView web;
+              private static long goneAt = 0;
+              private static int goneCount = 0;
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(RTPlugin.class);
                   super.onCreate(savedInstanceState);
                   web = getBridge().getWebView();
+
+                  /* keep the page's renderer at high priority so a heavy game cannot kill it in the background */
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                  }
+
+                  /* if Android still kills the renderer, restart the page instead of closing the whole app */
+                  getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
+                      @Override
+                      public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                          super.onRenderProcessGone(view, detail);
+                          long now = System.currentTimeMillis();
+                          if (now - goneAt > 60000) goneCount = 0;
+                          goneAt = now;
+                          goneCount++;
+                          if (goneCount > 3) {
+                              MainActivity.this.runOnUiThread(new Runnable() {
+                                  @Override
+                                  public void run() {
+                                      MainActivity.this.finish();
+                                  }
+                              });
+                          } else {
+                              MainActivity.this.runOnUiThread(new Runnable() {
+                                  @Override
+                                  public void run() {
+                                      MainActivity.this.recreate();
+                                  }
+                              });
+                          }
+                          return true;
+                      }
+                  });
+
                   if (Build.VERSION.SDK_INT >= 33) {
                       requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
                   }
                   ContextCompat.startForegroundService(this, new Intent(this, MusicService.class));
                   web.getSettings().setMediaPlaybackRequiresUserGesture(false);
                   fullScreen();
+
+                  /* from the second launch on, ask once to let the app run in the background without limits */
+                  SharedPreferences sp = getSharedPreferences("rt", MODE_PRIVATE);
+                  int launches = sp.getInt("launches", 0) + 1;
+                  sp.edit().putInt("launches", launches).apply();
+                  if (launches >= 2 && !sp.getBoolean("batteryAsked", false)) {
+                      sp.edit().putBoolean("batteryAsked", true).apply();
+                      new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                          @Override
+                          public void run() {
+                              askBattery();
+                          }
+                      }, 2000);
+                  }
+              }
+
+              private void askBattery() {
+                  try {
+                      if (Build.VERSION.SDK_INT < 23) return;
+                      PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                      if (pm.isIgnoringBatteryOptimizations(getPackageName())) return;
+                      Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                      i.setData(Uri.parse("package:" + getPackageName()));
+                      startActivity(i);
+                  } catch (Exception e) {
+                      /* the phone does not offer this screen */
+                  }
+              }
+
+              /* back swipe / back button: go back inside the app, and from the home page just hide the app (music keeps playing) */
+              @Override
+              public void onBackPressed() {
+                  if (web != null && web.canGoBack()) {
+                      web.goBack();
+                  } else {
+                      moveTaskToBack(true);
+                  }
               }
 
               /* full screen: hide status bar and navigation bar, draw into the camera notch area */
@@ -312,6 +499,7 @@ jobs:
           import android.os.Handler;
           import android.os.IBinder;
           import android.os.Looper;
+          import android.net.wifi.WifiManager;
           import android.os.PowerManager;
           import android.util.Base64;
 
@@ -328,6 +516,7 @@ jobs:
               private static final String A_NEXT = "rt.next";
 
               private PowerManager.WakeLock lock;
+              private WifiManager.WifiLock wifi;
               private MediaSession session;
               private final Handler main = new Handler(Looper.getMainLooper());
               private String title = "Rangtaal";
@@ -374,6 +563,18 @@ jobs:
                   lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Rangtaal:playback");
                   lock.setReferenceCounted(false);
                   lock.acquire();
+
+                  /* keep the wifi connection awake so streaming does not stall while a game is running */
+                  try {
+                      WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                      wifi = wm.createWifiLock(Build.VERSION.SDK_INT >= 29
+                              ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                              : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Rangtaal:wifi");
+                      wifi.setReferenceCounted(false);
+                      wifi.acquire();
+                  } catch (Exception e) {
+                      /* no wifi service on this phone */
+                  }
               }
 
               private PendingIntent action(String name, int code) {
@@ -437,6 +638,7 @@ jobs:
               private void refresh() {
                   syncSession();
                   ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, build());
+                  RTWidget.update(this, title, artist, playing, art, liked);
               }
 
               /* called from the web page whenever the song, play state or position changes */
@@ -507,7 +709,15 @@ jobs:
                   inst = null;
                   if (session != null) session.release();
                   if (lock != null && lock.isHeld()) lock.release();
+                  if (wifi != null && wifi.isHeld()) wifi.release();
                   super.onDestroy();
+              }
+
+              /* the app was swiped away from recent apps: stop, so no dead notification stays behind */
+              @Override
+              public void onTaskRemoved(Intent rootIntent) {
+                  stopSelf();
+                  super.onTaskRemoved(rootIntent);
               }
 
               @Override
@@ -522,29 +732,16 @@ jobs:
           D=android/app/src/main/java/com/ansh/rangtaal
           R=android/app/src/main/res
           mkdir -p $R/layout $R/xml $R/drawable
-          cat > $R/drawable/rt_widget_bg.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:angle="315" android:startColor="#FF1E6FB8" android:endColor="#FF0B1830"/>
-              <corners android:radius="22dp"/>
-          </shape>
-          EOF
-          cat > $R/drawable/rt_play_bg.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-              <solid android:color="#FFFFFFFF"/>
-          </shape>
-          EOF
-          cat > $R/drawable/ic_w_play.xml <<'EOF'
+          cat > $R/drawable/ic_w_heart.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#FF111111" android:pathData="M8,5v14l11,-7z"/>
+              <path android:fillColor="#FFFFFFFF" android:pathData="M16.5,3c-1.74,0 -3.41,0.81 -4.5,2.09C10.91,3.81 9.24,3 7.5,3 4.42,3 2,5.42 2,8.5c0,3.78 3.4,6.86 8.55,11.54L12,21.35l1.45,-1.32C18.6,15.36 22,12.28 22,8.5 22,5.42 19.58,3 16.5,3zM12.1,18.55l-0.1,0.1 -0.1,-0.1C7.14,14.24 4,11.39 4,8.5 4,6.5 5.5,5 7.5,5c1.54,0 3.04,0.99 3.57,2.36h1.87C13.46,5.99 14.96,5 16.5,5c2,0 3.5,1.5 3.5,3.5 0,2.89 -3.14,5.74 -7.9,10.05z"/>
           </vector>
           EOF
-          cat > $R/drawable/ic_w_pause.xml <<'EOF'
+          cat > $R/drawable/ic_w_heart_on.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#FF111111" android:pathData="M6,19h4V5H6v14zm8,-14v14h4V5h-4z"/>
+              <path android:fillColor="#FF2FF3E0" android:pathData="M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z"/>
           </vector>
           EOF
           cat > $R/drawable/ic_w_next.xml <<'EOF'
@@ -553,11 +750,36 @@ jobs:
               <path android:fillColor="#FFFFFFFF" android:pathData="M6,18l8.5,-6L6,6v12zM16,6v12h2V6h-2z"/>
           </vector>
           EOF
+          cat > $R/drawable/ic_w_pause.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FF111111" android:pathData="M6,19h4V5H6v14zm8,-14v14h4V5h-4z"/>
+          </vector>
+          EOF
+          cat > $R/drawable/ic_w_play.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FF111111" android:pathData="M8,5v14l11,-7z"/>
+          </vector>
+          EOF
           cat > $R/drawable/ic_w_prev.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M6,6h2v12H6zm3.5,6l8.5,6V6z"/>
           </vector>
+          EOF
+          cat > $R/drawable/rt_play_bg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+              <solid android:color="#FFFFFFFF"/>
+          </shape>
+          EOF
+          cat > $R/drawable/rt_widget_bg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:angle="315" android:startColor="#FF244B73" android:endColor="#FF0C1A2B"/>
+              <corners android:radius="28dp"/>
+          </shape>
           EOF
           cat > $R/layout/rt_widget.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
@@ -576,65 +798,117 @@ jobs:
                   android:layout_height="match_parent"
                   android:orientation="horizontal"
                   android:gravity="center_vertical"
-                  android:padding="8dp">
+                  android:padding="10dp">
                   <ImageView
                       android:id="@+id/w_art"
-                      android:layout_width="56dp"
-                      android:layout_height="56dp"
+                      android:layout_width="88dp"
+                      android:layout_height="88dp"
                       android:scaleType="centerCrop"
                       android:src="@mipmap/ic_launcher"/>
                   <LinearLayout
-                      android:id="@+id/w_text"
                       android:layout_width="0dp"
-                      android:layout_height="wrap_content"
+                      android:layout_height="match_parent"
                       android:layout_weight="1"
                       android:orientation="vertical"
-                      android:paddingStart="10dp"
-                      android:paddingEnd="4dp">
-                      <TextView
-                          android:id="@+id/w_title"
+                      android:paddingStart="12dp"
+                      android:paddingEnd="2dp">
+                      <LinearLayout
                           android:layout_width="match_parent"
                           android:layout_height="wrap_content"
-                          android:text="Rangtaal"
-                          android:textColor="#FFFFFF"
-                          android:textSize="15sp"
-                          android:textStyle="bold"
-                          android:maxLines="1"
-                          android:ellipsize="end"/>
-                      <TextView
-                          android:id="@+id/w_artist"
+                          android:orientation="horizontal">
+                          <LinearLayout
+                              android:id="@+id/w_text"
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:orientation="vertical">
+                              <TextView
+                                  android:id="@+id/w_title"
+                                  android:layout_width="match_parent"
+                                  android:layout_height="wrap_content"
+                                  android:text="Rangtaal"
+                                  android:textColor="#FFFFFF"
+                                  android:textSize="16sp"
+                                  android:textStyle="bold"
+                                  android:maxLines="1"
+                                  android:ellipsize="end"/>
+                              <TextView
+                                  android:id="@+id/w_artist"
+                                  android:layout_width="match_parent"
+                                  android:layout_height="wrap_content"
+                                  android:text="Tap to open"
+                                  android:textColor="#B3B3B3"
+                                  android:textSize="13sp"
+                                  android:maxLines="1"
+                                  android:ellipsize="end"/>
+                          </LinearLayout>
+                          <ImageView
+                              android:id="@+id/w_logo"
+                              android:layout_width="20dp"
+                              android:layout_height="20dp"
+                              android:layout_marginStart="6dp"
+                              android:scaleType="fitCenter"
+                              android:src="@mipmap/ic_launcher"/>
+                      </LinearLayout>
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="0dp"
+                          android:layout_weight="1"
+                          android:orientation="horizontal"/>
+                      <LinearLayout
                           android:layout_width="match_parent"
                           android:layout_height="wrap_content"
-                          android:text="Tap to open"
-                          android:textColor="#B8FFFFFF"
-                          android:textSize="12sp"
-                          android:maxLines="1"
-                          android:ellipsize="end"/>
+                          android:orientation="horizontal"
+                          android:gravity="center_vertical">
+                          <ImageButton
+                              android:id="@+id/w_like"
+                              android:layout_width="32dp"
+                              android:layout_height="32dp"
+                              android:padding="5dp"
+                              android:scaleType="fitCenter"
+                              android:background="@android:color/transparent"
+                              android:src="@drawable/ic_w_heart"/>
+                          <LinearLayout
+                              android:layout_width="0dp"
+                              android:layout_height="1dp"
+                              android:layout_weight="1"
+                              android:orientation="horizontal"/>
+                          <ImageButton
+                              android:id="@+id/w_prev"
+                              android:layout_width="36dp"
+                              android:layout_height="36dp"
+                              android:padding="6dp"
+                              android:scaleType="fitCenter"
+                              android:background="@android:color/transparent"
+                              android:src="@drawable/ic_w_prev"/>
+                          <LinearLayout
+                              android:layout_width="0dp"
+                              android:layout_height="1dp"
+                              android:layout_weight="1"
+                              android:orientation="horizontal"/>
+                          <ImageButton
+                              android:id="@+id/w_play"
+                              android:layout_width="44dp"
+                              android:layout_height="44dp"
+                              android:padding="10dp"
+                              android:scaleType="fitCenter"
+                              android:background="@drawable/rt_play_bg"
+                              android:src="@drawable/ic_w_play"/>
+                          <LinearLayout
+                              android:layout_width="0dp"
+                              android:layout_height="1dp"
+                              android:layout_weight="1"
+                              android:orientation="horizontal"/>
+                          <ImageButton
+                              android:id="@+id/w_next"
+                              android:layout_width="36dp"
+                              android:layout_height="36dp"
+                              android:padding="6dp"
+                              android:scaleType="fitCenter"
+                              android:background="@android:color/transparent"
+                              android:src="@drawable/ic_w_next"/>
+                      </LinearLayout>
                   </LinearLayout>
-                  <ImageButton
-                      android:id="@+id/w_prev"
-                      android:layout_width="38dp"
-                      android:layout_height="38dp"
-                      android:padding="7dp"
-                      android:scaleType="fitCenter"
-                      android:background="@android:color/transparent"
-                      android:src="@drawable/ic_w_prev"/>
-                  <ImageButton
-                      android:id="@+id/w_play"
-                      android:layout_width="44dp"
-                      android:layout_height="44dp"
-                      android:padding="9dp"
-                      android:scaleType="fitCenter"
-                      android:background="@drawable/rt_play_bg"
-                      android:src="@drawable/ic_w_play"/>
-                  <ImageButton
-                      android:id="@+id/w_next"
-                      android:layout_width="38dp"
-                      android:layout_height="38dp"
-                      android:padding="7dp"
-                      android:scaleType="fitCenter"
-                      android:background="@android:color/transparent"
-                      android:src="@drawable/ic_w_next"/>
               </LinearLayout>
           </FrameLayout>
           EOF
@@ -642,13 +916,15 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
               android:minWidth="250dp"
-              android:minHeight="72dp"
+              android:minHeight="110dp"
+              android:minResizeWidth="250dp"
+              android:minResizeHeight="110dp"
               android:targetCellWidth="4"
-              android:targetCellHeight="1"
+              android:targetCellHeight="2"
               android:updatePeriodMillis="0"
               android:initialLayout="@layout/rt_widget"
               android:previewLayout="@layout/rt_widget"
-              android:resizeMode="horizontal|vertical"
+              android:resizeMode="vertical"
               android:widgetCategory="home_screen"/>
           EOF
           cat > $D/RTWidget.java <<'EOF'
@@ -676,10 +952,12 @@ jobs:
               static final String A_PREV = "rt.w.prev";
               static final String A_TOGGLE = "rt.w.toggle";
               static final String A_NEXT = "rt.w.next";
+              static final String A_LIKE = "rt.w.like";
 
               static String title = "Rangtaal";
               static String artist = "Tap to open";
               static boolean playing = false;
+              static boolean liked = false;
               static Bitmap art;
               static Bitmap bg;
               static int bgColor = 0;
@@ -697,7 +975,7 @@ jobs:
                   return Color.rgb((int) (Color.red(c) * f), (int) (Color.green(c) * f), (int) (Color.blue(c) * f));
               }
 
-              /* main colour of the cover, kept rich but not too bright */
+              /* main colour of the cover, kept dark and rich like Spotify's widget */
               private static int tone(Bitmap src) {
                   Bitmap s = Bitmap.createScaledBitmap(src, 16, 16, true);
                   long r = 0, g = 0, b = 0;
@@ -711,29 +989,25 @@ jobs:
                   }
                   float[] hsv = new float[3];
                   Color.RGBToHSV((int) (r / 256), (int) (g / 256), (int) (b / 256), hsv);
-                  hsv[1] = Math.max(hsv[1], 0.35f);
-                  hsv[2] = Math.min(Math.max(hsv[2], 0.40f), 0.62f);
+                  hsv[1] = Math.max(hsv[1], 0.30f);
+                  hsv[2] = Math.min(Math.max(hsv[2], 0.30f), 0.48f);
                   return Color.HSVToColor(hsv);
               }
 
-              /* gradient with a glass sheen and a soft edge */
+              /* smooth gradient from the cover colour to almost black, with big rounded corners */
               private static Bitmap background(int color) {
-                  int w = 640, h = 200;
+                  int w = 640, h = 280;
                   Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
                   Canvas cv = new Canvas(b);
                   Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  RectF r = new RectF(3, 3, w - 3, h - 3);
-                  float rad = 48;
-                  p.setShader(new LinearGradient(0, 0, w, h, color, shade(color, 0.40f), Shader.TileMode.CLAMP));
-                  cv.drawRoundRect(r, rad, rad, p);
-                  p.setShader(new LinearGradient(0, 0, 0, h, 0x38FFFFFF, 0x06FFFFFF, Shader.TileMode.CLAMP));
-                  cv.drawRoundRect(r, rad, rad, p);
-                  p.setShader(null);
-                  p.setStyle(Paint.Style.STROKE);
-                  p.setStrokeWidth(3);
-                  p.setColor(0x55FFFFFF);
-                  cv.drawRoundRect(r, rad, rad, p);
+                  p.setShader(new LinearGradient(0, 0, w, h, color, shade(color, 0.42f), Shader.TileMode.CLAMP));
+                  cv.drawRoundRect(new RectF(0, 0, w, h), 56, 56, p);
                   return b;
+              }
+
+              private static Bitmap squareCrop(Bitmap s) {
+                  int m = Math.min(s.getWidth(), s.getHeight());
+                  return Bitmap.createBitmap(s, (s.getWidth() - m) / 2, (s.getHeight() - m) / 2, m, m);
               }
 
               private static Bitmap round(Bitmap src, float rad) {
@@ -751,6 +1025,7 @@ jobs:
                   v.setTextViewText(R.id.w_title, title);
                   v.setTextViewText(R.id.w_artist, artist);
                   v.setImageViewResource(R.id.w_play, playing ? R.drawable.ic_w_pause : R.drawable.ic_w_play);
+                  v.setImageViewResource(R.id.w_like, liked ? R.drawable.ic_w_heart_on : R.drawable.ic_w_heart);
                   if (bg != null) v.setImageViewBitmap(R.id.w_bg, bg);
                   else v.setImageViewResource(R.id.w_bg, R.drawable.rt_widget_bg);
                   if (art != null) v.setImageViewBitmap(R.id.w_art, art);
@@ -758,26 +1033,30 @@ jobs:
                   v.setOnClickPendingIntent(R.id.w_prev, button(c, A_PREV, 11));
                   v.setOnClickPendingIntent(R.id.w_play, button(c, A_TOGGLE, 12));
                   v.setOnClickPendingIntent(R.id.w_next, button(c, A_NEXT, 13));
+                  v.setOnClickPendingIntent(R.id.w_like, button(c, A_LIKE, 14));
                   Intent open = new Intent(c, MainActivity.class);
                   open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                   PendingIntent pi = PendingIntent.getActivity(c, 10, open, flags());
                   v.setOnClickPendingIntent(R.id.w_art, pi);
                   v.setOnClickPendingIntent(R.id.w_text, pi);
+                  v.setOnClickPendingIntent(R.id.w_logo, pi);
                   return v;
               }
 
-              /* called by the music service whenever the song or play state changes */
-              static void update(Context c, String t, String a, boolean p, Bitmap cover) {
+              /* called by the music service whenever the song, play state or like state changes */
+              static void update(Context c, String t, String a, boolean p, Bitmap cover, boolean like) {
                   title = t;
                   artist = a;
                   playing = p;
+                  liked = like;
                   int color;
                   if (cover == null) {
                       art = null;
-                      color = 0xFF1B5E96;
+                      color = 0xFF1B3A5C;
                   } else {
-                      art = round(Bitmap.createScaledBitmap(cover, 200, 200, true), 36);
-                      color = tone(cover);
+                      Bitmap sq = squareCrop(cover);
+                      art = round(Bitmap.createScaledBitmap(sq, 260, 260, true), 30);
+                      color = tone(sq);
                   }
                   if (bg == null || color != bgColor) {
                       bg = background(color);
@@ -800,6 +1079,7 @@ jobs:
                   if (A_PREV.equals(a)) cmd = "prev";
                   else if (A_TOGGLE.equals(a)) cmd = "toggle";
                   else if (A_NEXT.equals(a)) cmd = "next";
+                  else if (A_LIKE.equals(a)) cmd = "like";
                   if (cmd == null) {
                       super.onReceive(c, intent);
                       return;
@@ -818,14 +1098,6 @@ jobs:
               }
           }
           EOF
-          python3 - <<'PY'
-          p = "android/app/src/main/java/com/ansh/rangtaal/MusicService.java"
-          s = open(p, encoding="utf-8").read()
-          old = "((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, build());\n    }"
-          new = "((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, build());\n        RTWidget.update(this, title, artist, playing, art);\n    }"
-          assert old in s, "refresh() not found"
-          open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-          PY
 
       - name: Permissions and full app icon
         run: |
@@ -836,6 +1108,8 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
           """
           s = s.replace("<application", perms + "\n    <application", 1)
           svc = '    <service android:name=".MusicService" android:exported="false" android:foregroundServiceType="mediaPlayback" />\n'
