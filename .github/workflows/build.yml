@@ -200,6 +200,8 @@ jobs:
               cache.set(k,out);
               return {key:out?k:'',data:out};
             };
+            const http=u=>/^https?:/.test(u||'');
+            const nextTiles=()=>{const nx=[];try{for(let k=i+1;k<queue.length&&nx.length<5;k++){const q=queue[k];if(q&&http(q.img))nx.push({qi:k,img:q.img})}}catch(e){}return JSON.stringify(nx)};
             let seq=0,sentKey='';
             const push=async()=>{
               const n=++seq;
@@ -220,7 +222,8 @@ jobs:
                 data:data,
                 pos:Math.round((au.currentTime||0)*1000),
                 dur:ok?Math.round(d*1000):0,
-                liked:liked
+                liked:liked,
+                next:nextTiles()
               }).catch(()=>{});
             };
             window.rtCmd=c=>{try{
@@ -230,7 +233,33 @@ jobs:
               else if(c==='next')act.next();
               else if(c==='prev')act.prev();
               else if(c==='like'){act.like();setTimeout(push,150)}
+              else if(c.indexOf('idx:')===0){const n=parseInt(c.slice(4));if(n>=0&&queue[n])play(n)}
               else if(c.indexOf('seek:')===0){au.currentTime=parseFloat(c.slice(5))}
+            }catch(e){}};
+            /* hand-over to the native player while the app is in the background */
+            window.rtSnapshot=()=>{try{
+              if(au.paused||!queue[i])return '';
+              const items=[],songs=[];
+              for(let k=i;k<queue.length&&items.length<30;k++){
+                const s=queue[k];
+                const u=s.file||((s.urls||[]).find(x=>x.quality===cfg.quality)||(s.urls||[]).slice(-1)[0]||{}).url;
+                if(!http(u))break;
+                items.push({qi:k,u:u,t:s.name||'',a:s.artist||'',m:http(s.img)?s.img:''});
+                songs.push(s);
+              }
+              if(!items.length||items[0].qi!==i)return '';
+              return JSON.stringify({pos:Math.round((au.currentTime||0)*1000),loop:!!au.loop,items:items,songs:songs});
+            }catch(e){return ''}};
+            window.rtPauseForNative=()=>{const p=Math.round((au.currentTime||0)*1000);au.pause();return p};
+            window.rtBack=st=>{try{
+              const cur=st.songs[st.k];if(!cur)return;
+              const at=st.pos/1000,pl=!!st.playing;
+              let j=queue.findIndex(x=>x&&x.id&&x.id===cur.id);
+              if(j>=0&&j===i&&au.getAttribute('src')){au.currentTime=at;if(pl)au.play();return}
+              if(j<0){queue=st.songs.slice();j=st.k}
+              const on=()=>{au.removeEventListener('loadedmetadata',on);try{au.currentTime=at}catch(e){}if(!pl)au.pause()};
+              au.addEventListener('loadedmetadata',on);
+              play(j);
             }catch(e){}};
             ['play','pause','playing','loadstart','emptied','seeked','loadedmetadata','durationchange'].forEach(e=>au.addEventListener(e,push));
 
@@ -284,13 +313,14 @@ jobs:
                   final String data = call.getString("data", "");
                   final boolean playing = Boolean.TRUE.equals(call.getBoolean("playing", false));
                   final boolean liked = Boolean.TRUE.equals(call.getBoolean("liked", false));
+                  final String next = call.getString("next", "");
                   final long pos = call.getInt("pos", 0);
                   final long dur = call.getInt("dur", 0);
                   new Handler(Looper.getMainLooper()).post(new Runnable() {
                       @Override
                       public void run() {
                           MusicService s = MusicService.inst;
-                          if (s != null) s.apply(title, artist, playing, img, data, pos, dur, liked);
+                          if (s != null) s.apply(title, artist, playing, img, data, pos, dur, liked, next);
                       }
                   });
                   call.resolve();
@@ -313,6 +343,7 @@ jobs:
           import android.view.Window;
           import android.view.WindowManager;
           import android.webkit.RenderProcessGoneDetail;
+          import android.webkit.ValueCallback;
           import android.webkit.WebView;
 
           import androidx.core.content.ContextCompat;
@@ -323,13 +354,26 @@ jobs:
           import com.getcapacitor.BridgeActivity;
           import com.getcapacitor.BridgeWebViewClient;
 
+          import org.json.JSONTokener;
+
           public class MainActivity extends BridgeActivity {
               static WebView web;
               private static long goneAt = 0;
               private static int goneCount = 0;
+              private boolean started = false;
+              private boolean needsRecreate = false;
+              private final Handler ui = new Handler(Looper.getMainLooper());
+              private final Runnable handoff = new Runnable() {
+                  @Override
+                  public void run() {
+                      handoffToNative();
+                  }
+              };
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
+                  Diag.install(this);
+                  Diag.log(this, "activity create");
                   registerPlugin(RTPlugin.class);
                   super.onCreate(savedInstanceState);
                   web = getBridge().getWebView();
@@ -344,11 +388,15 @@ jobs:
                       @Override
                       public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                           super.onRenderProcessGone(view, detail);
+                          Diag.log(MainActivity.this, "renderer gone, crash=" + (Build.VERSION.SDK_INT >= 26 && detail.didCrash()) + " visible=" + started);
                           long now = System.currentTimeMillis();
                           if (now - goneAt > 60000) goneCount = 0;
                           goneAt = now;
                           goneCount++;
-                          if (goneCount > 3) {
+                          if (!started) {
+                              /* in the background: do not open the app over the game, restart the page when the app is opened again */
+                              needsRecreate = true;
+                          } else if (goneCount > 3) {
                               MainActivity.this.runOnUiThread(new Runnable() {
                                   @Override
                                   public void run() {
@@ -373,6 +421,7 @@ jobs:
                   ContextCompat.startForegroundService(this, new Intent(this, MusicService.class));
                   web.getSettings().setMediaPlaybackRequiresUserGesture(false);
                   fullScreen();
+                  Diag.report(this);
 
                   /* from the second launch on, ask once to let the app run in the background without limits */
                   SharedPreferences sp = getSharedPreferences("rt", MODE_PRIVATE);
@@ -455,6 +504,91 @@ jobs:
               }
 
               @Override
+              public void onStart() {
+                  super.onStart();
+                  started = true;
+                  ui.removeCallbacks(handoff);
+                  Diag.log(this, "activity start");
+                  if (needsRecreate) {
+                      needsRecreate = false;
+                      recreate();
+                      return;
+                  }
+                  if (web != null) {
+                      web.onResume();
+                      web.resumeTimers();
+                  }
+                  restoreFromNative(0);
+              }
+
+              /* back from the native player to the web page, at the same song and position */
+              private void restoreFromNative(final int tries) {
+                  final MusicService s = MusicService.inst;
+                  if (s == null || !s.isNative() || web == null) return;
+                  web.evaluateJavascript("window.rtBack?1:0", new ValueCallback<String>() {
+                      @Override
+                      public void onReceiveValue(String v) {
+                          if (!started) return;
+                          MusicService sv = MusicService.inst;
+                          if (sv == null || !sv.isNative() || web == null) return;
+                          if ("1".equals(v)) {
+                              String st = sv.stopNative();
+                              if (st != null && !st.isEmpty()) {
+                                  web.evaluateJavascript("window.rtBack(" + st + ")", null);
+                              }
+                          } else if (tries < 24) {
+                              ui.postDelayed(new Runnable() {
+                                  @Override
+                                  public void run() {
+                                      restoreFromNative(tries + 1);
+                                  }
+                              }, 500);
+                          }
+                      }
+                  });
+              }
+
+              /* the app has been in the background for a moment: let the native player carry the music */
+              private void handoffToNative() {
+                  if (started || web == null || isFinishing()) return;
+                  web.evaluateJavascript("window.rtSnapshot?window.rtSnapshot():''", new ValueCallback<String>() {
+                      @Override
+                      public void onReceiveValue(String v) {
+                          try {
+                              if (started || v == null || v.equals("null")) return;
+                              Object o = new JSONTokener(v).nextValue();
+                              if (!(o instanceof String) || ((String) o).isEmpty()) return;
+                              MusicService s = MusicService.inst;
+                              if (s == null) return;
+                              s.startNative((String) o, new MusicService.PosSource() {
+                                  @Override
+                                  public void get(final ValueCallback<Long> cb) {
+                                      if (web == null) {
+                                          cb.onReceiveValue(null);
+                                          return;
+                                      }
+                                      web.evaluateJavascript("window.rtPauseForNative?window.rtPauseForNative():-1", new ValueCallback<String>() {
+                                          @Override
+                                          public void onReceiveValue(String r) {
+                                              long p = -1;
+                                              try { p = (long) Double.parseDouble(r); } catch (Exception e) { }
+                                              if (!started && web != null) {
+                                                  web.onPause();
+                                                  web.pauseTimers();
+                                              }
+                                              cb.onReceiveValue(p < 0 ? null : Long.valueOf(p));
+                                          }
+                                      });
+                                  }
+                              });
+                          } catch (Throwable t) {
+                              Diag.log(MainActivity.this, "handoff error " + t);
+                          }
+                      }
+                  });
+              }
+
+              @Override
               public void onResume() {
                   super.onResume();
                   fullScreen();
@@ -469,13 +603,170 @@ jobs:
               @Override
               public void onStop() {
                   super.onStop();
+                  started = false;
+                  Diag.log(this, "activity stop");
                   keepAlive();
+                  ui.removeCallbacks(handoff);
+                  ui.postDelayed(handoff, 1200);
               }
 
               @Override
               public void onDestroy() {
+                  Diag.log(this, "activity destroy finishing=" + isFinishing());
                   web = null;
                   super.onDestroy();
+              }
+          }
+          EOF
+          cat > $D/Diag.java <<'EOF'
+          package com.ansh.rangtaal;
+
+          import android.app.Activity;
+          import android.app.ActivityManager;
+          import android.app.ApplicationExitInfo;
+          import android.content.Context;
+          import android.content.DialogInterface;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
+
+          import androidx.appcompat.app.AlertDialog;
+
+          import java.io.PrintWriter;
+          import java.io.StringWriter;
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.List;
+          import java.util.Locale;
+
+          /* small black box: remembers why the app was closed so it can be shown on the next launch */
+          public class Diag {
+              private static final String P = "rt_diag";
+              private static boolean installed = false;
+
+              static synchronized void log(Context c, String msg) {
+                  try {
+                      SharedPreferences sp = c.getApplicationContext().getSharedPreferences(P, Context.MODE_PRIVATE);
+                      String old = sp.getString("log", "");
+                      String line = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()) + " " + msg;
+                      String[] a = old.isEmpty() ? new String[0] : old.split("\n");
+                      StringBuilder sb = new StringBuilder();
+                      int from = Math.max(0, a.length - 29);
+                      for (int i = from; i < a.length; i++) sb.append(a[i]).append('\n');
+                      sb.append(line);
+                      sp.edit().putString("log", sb.toString()).commit();
+                  } catch (Throwable t) {
+                      /* logging must never crash the app */
+                  }
+              }
+
+              static synchronized void install(final Context c) {
+                  if (installed) return;
+                  installed = true;
+                  final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+                  Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+                      @Override
+                      public void uncaughtException(Thread t, Throwable e) {
+                          try {
+                              StringWriter w = new StringWriter();
+                              e.printStackTrace(new PrintWriter(w));
+                              String s = w.toString();
+                              if (s.length() > 1500) s = s.substring(0, 1500);
+                              c.getApplicationContext().getSharedPreferences(P, Context.MODE_PRIVATE).edit()
+                                      .putString("crash", new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()) + " " + s)
+                                      .commit();
+                          } catch (Throwable x) {
+                              /* ignore */
+                          }
+                          if (prev != null) prev.uncaughtException(t, e);
+                      }
+                  });
+              }
+
+              private static String reason(int r) {
+                  switch (r) {
+                      case 0: return "UNKNOWN";
+                      case 1: return "EXIT_SELF";
+                      case 2: return "SIGNALED (killed by system)";
+                      case 3: return "LOW_MEMORY";
+                      case 4: return "CRASH";
+                      case 5: return "CRASH_NATIVE";
+                      case 6: return "ANR";
+                      case 7: return "INIT_FAILURE";
+                      case 8: return "PERMISSION_CHANGE";
+                      case 9: return "EXCESSIVE_RESOURCE_USAGE";
+                      case 10: return "USER_REQUESTED";
+                      case 11: return "USER_STOPPED";
+                      case 12: return "DEPENDENCY_DIED";
+                      case 13: return "OTHER";
+                      case 14: return "FREEZER";
+                      case 15: return "PACKAGE_STATE_CHANGE";
+                      case 16: return "PACKAGE_UPDATED";
+                      default: return "CODE " + r;
+                  }
+              }
+
+              /* show the report once after launch, only if something interesting happened */
+              static void report(final Activity a) {
+                  new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                      @Override
+                      public void run() {
+                          try {
+                              show(a);
+                          } catch (Throwable t) {
+                              /* never crash because of the report */
+                          }
+                      }
+                  }, 2500);
+              }
+
+              private static void show(final Activity a) {
+                  if (a.isFinishing()) return;
+                  final SharedPreferences sp = a.getSharedPreferences(P, Context.MODE_PRIVATE);
+                  if (sp.getBoolean("off", false)) return;
+                  StringBuilder sb = new StringBuilder();
+                  long seen = sp.getLong("seen", 0);
+                  long newest = seen;
+                  if (Build.VERSION.SDK_INT >= 30) {
+                      ActivityManager am = (ActivityManager) a.getSystemService(Context.ACTIVITY_SERVICE);
+                      List<ApplicationExitInfo> l = am.getHistoricalProcessExitReasons(a.getPackageName(), 0, 5);
+                      int n = 0;
+                      for (ApplicationExitInfo e : l) {
+                          if (e.getTimestamp() <= seen) continue;
+                          newest = Math.max(newest, e.getTimestamp());
+                          if (e.getReason() == 1 || n >= 3) continue;
+                          n++;
+                          long mins = (System.currentTimeMillis() - e.getTimestamp()) / 60000;
+                          sb.append("Closed: ").append(reason(e.getReason()))
+                                  .append("\nWhy: ").append(e.getDescription())
+                                  .append("\nImportance: ").append(e.getImportance())
+                                  .append("  RAM: ").append(e.getRss() / 1024).append(" MB")
+                                  .append("\n").append(mins).append(" min ago\n\n");
+                      }
+                  }
+                  String crash = sp.getString("crash", "");
+                  if (!crash.isEmpty()) {
+                      sb.append("Crash:\n").append(crash).append("\n\n");
+                      sp.edit().remove("crash").commit();
+                  }
+                  if (sb.length() == 0) {
+                      sp.edit().putLong("seen", newest == 0 ? System.currentTimeMillis() : newest).commit();
+                      return;
+                  }
+                  sb.append("Log:\n").append(sp.getString("log", ""));
+                  sp.edit().putLong("seen", newest).commit();
+                  new AlertDialog.Builder(a)
+                          .setTitle("Rangtaal debug report")
+                          .setMessage(sb.toString())
+                          .setPositiveButton("OK", null)
+                          .setNegativeButton("Dobara mat dikhao", new DialogInterface.OnClickListener() {
+                              @Override
+                              public void onClick(DialogInterface d, int w) {
+                                  sp.edit().putBoolean("off", true).commit();
+                              }
+                          })
+                          .show();
               }
           }
           EOF
@@ -491,7 +782,9 @@ jobs:
           import android.content.pm.ServiceInfo;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
+          import android.media.AudioAttributes;
           import android.media.MediaMetadata;
+          import android.media.MediaPlayer;
           import android.media.session.MediaSession;
           import android.media.session.PlaybackState;
           import android.os.Build;
@@ -502,6 +795,13 @@ jobs:
           import android.net.wifi.WifiManager;
           import android.os.PowerManager;
           import android.util.Base64;
+          import android.webkit.ValueCallback;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.util.ArrayList;
+          import java.util.HashMap;
 
           import java.io.InputStream;
           import java.net.HttpURLConnection;
@@ -528,10 +828,36 @@ jobs:
               private long dur = 0;
               private Bitmap art;
 
+              /* native player: takes over from the web page while the app is in the background */
+              static class Track {
+                  int qi;
+                  String url, title, artist, img;
+              }
+              interface PosSource {
+                  void get(ValueCallback<Long> cb);
+              }
+              private final ArrayList<Track> list = new ArrayList<Track>();
+              private int cur = 0;
+              private MediaPlayer mp;
+              private boolean nativeMode = false;
+              private boolean loop = false;
+              private int errors = 0;
+              private long startPos = 0;
+              private boolean firstReady = false;
+              private int gen = 0;
+              private PosSource posSource;
+              private String snapshot = "";
+              private final HashMap<String, Bitmap> tileCache = new HashMap<String, Bitmap>();
+              private final HashMap<String, Boolean> tileLoading = new HashMap<String, Boolean>();
+              private String[] tileKeys = new String[0];
+              private int[] tileQi = new int[0];
+
               @Override
               public void onCreate() {
                   super.onCreate();
                   inst = this;
+                  Diag.install(this);
+                  Diag.log(this, "service create");
                   if (Build.VERSION.SDK_INT >= 26) {
                       NotificationChannel ch = new NotificationChannel(CHANNEL, "Music playback", NotificationManager.IMPORTANCE_LOW);
                       ch.setShowBadge(false);
@@ -540,13 +866,13 @@ jobs:
 
                   session = new MediaSession(this, "Rangtaal");
                   session.setCallback(new MediaSession.Callback() {
-                      @Override public void onPlay() { MainActivity.cmd("play"); }
-                      @Override public void onPause() { MainActivity.cmd("pause"); }
-                      @Override public void onSkipToNext() { MainActivity.cmd("next"); }
-                      @Override public void onSkipToPrevious() { MainActivity.cmd("prev"); }
-                      @Override public void onSeekTo(long p) { MainActivity.cmd("seek:" + (p / 1000.0)); }
+                      @Override public void onPlay() { command("play"); }
+                      @Override public void onPause() { command("pause"); }
+                      @Override public void onSkipToNext() { command("next"); }
+                      @Override public void onSkipToPrevious() { command("prev"); }
+                      @Override public void onSeekTo(long p) { command("seek:" + (p / 1000.0)); }
                       @Override public void onCustomAction(String action, Bundle extras) {
-                          if ("like".equals(action)) MainActivity.cmd("like");
+                          if ("like".equals(action)) command("like");
                       }
                   });
                   session.setActive(true);
@@ -638,11 +964,15 @@ jobs:
               private void refresh() {
                   syncSession();
                   ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, build());
-                  RTWidget.update(this, title, artist, playing, art, liked);
+                  Bitmap[] tb = new Bitmap[tileKeys.length];
+                  for (int k = 0; k < tb.length; k++) tb[k] = tileCache.get(tileKeys[k]);
+                  RTWidget.update(this, title, artist, playing, art, tb, tileQi);
               }
 
               /* called from the web page whenever the song, play state or position changes */
-              void apply(String t, String a, boolean p, final String key, final String data, long position, long duration, boolean like) {
+              void apply(String t, String a, boolean p, final String key, final String data, long position, long duration, boolean like, String next) {
+                  if (nativeMode) return;
+                  setTiles(next);
                   title = (t == null || t.isEmpty()) ? "Rangtaal" : t;
                   artist = a == null ? "" : a;
                   playing = p;
@@ -698,15 +1028,17 @@ jobs:
               @Override
               public int onStartCommand(Intent intent, int flags, int startId) {
                   String a = intent == null ? null : intent.getAction();
-                  if (A_PREV.equals(a)) MainActivity.cmd("prev");
-                  else if (A_TOGGLE.equals(a)) MainActivity.cmd("toggle");
-                  else if (A_NEXT.equals(a)) MainActivity.cmd("next");
+                  if (A_PREV.equals(a)) command("prev");
+                  else if (A_TOGGLE.equals(a)) command("toggle");
+                  else if (A_NEXT.equals(a)) command("next");
                   return START_STICKY;
               }
 
               @Override
               public void onDestroy() {
+                  Diag.log(this, "service destroy");
                   inst = null;
+                  killPlayer();
                   if (session != null) session.release();
                   if (lock != null && lock.isHeld()) lock.release();
                   if (wifi != null && wifi.isHeld()) wifi.release();
@@ -716,8 +1048,330 @@ jobs:
               /* the app was swiped away from recent apps: stop, so no dead notification stays behind */
               @Override
               public void onTaskRemoved(Intent rootIntent) {
-                  stopSelf();
+                  Diag.log(this, "task removed, native=" + nativeMode + " playing=" + playing);
+                  if (!(nativeMode && playing)) stopSelf();
                   super.onTaskRemoved(rootIntent);
+              }
+
+              @Override
+              public void onTrimMemory(int level) {
+                  Diag.log(this, "trim memory " + level);
+                  super.onTrimMemory(level);
+              }
+
+              /* ---------- tiles for the widget (next songs) ---------- */
+
+              /* next = JSON array of {qi, img} sent by the web page */
+              private void setTiles(String next) {
+                  try {
+                      if (next == null || next.isEmpty()) {
+                          tileKeys = new String[0];
+                          tileQi = new int[0];
+                          return;
+                      }
+                      JSONArray a = new JSONArray(next);
+                      String[] k = new String[a.length()];
+                      int[] q = new int[a.length()];
+                      for (int x = 0; x < k.length; x++) {
+                          JSONObject o = a.getJSONObject(x);
+                          k[x] = o.optString("img", "");
+                          q[x] = o.optInt("qi", -1);
+                      }
+                      tileKeys = k;
+                      tileQi = q;
+                      loadTiles();
+                  } catch (Exception e) {
+                      tileKeys = new String[0];
+                      tileQi = new int[0];
+                  }
+              }
+
+              private void loadTiles() {
+                  if (tileCache.size() > 40) tileCache.clear();
+                  for (final String k : tileKeys) {
+                      if (k == null || k.isEmpty() || tileCache.containsKey(k) || tileLoading.containsKey(k)) continue;
+                      tileLoading.put(k, true);
+                      new Thread(new Runnable() {
+                          @Override
+                          public void run() {
+                              final Bitmap b = download(k);
+                              main.post(new Runnable() {
+                                  @Override
+                                  public void run() {
+                                      tileLoading.remove(k);
+                                      if (b != null) {
+                                          tileCache.put(k, b);
+                                          refresh();
+                                      }
+                                  }
+                              });
+                          }
+                      }).start();
+                  }
+              }
+
+              /* ---------- commands from notification, lock screen, widget ---------- */
+
+              void command(String c) {
+                  try {
+                      if (nativeMode) nativeCommand(c);
+                      else MainActivity.cmd(c);
+                  } catch (Throwable t) {
+                      Diag.log(this, "command error " + t);
+                  }
+              }
+
+              private void nativeCommand(String c) {
+                  if (c.equals("toggle")) {
+                      if (playing) pausePlayer(); else resumePlayer();
+                  } else if (c.equals("play")) {
+                      if (!playing) resumePlayer();
+                  } else if (c.equals("pause")) {
+                      if (playing) pausePlayer();
+                  } else if (c.equals("next")) {
+                      goTo(cur + 1, 0);
+                  } else if (c.equals("prev")) {
+                      long p = 0;
+                      try { p = mp == null ? 0 : mp.getCurrentPosition(); } catch (Exception e) { }
+                      if (p > 4000) goTo(cur, 0); else goTo(cur - 1, 0);
+                  } else if (c.startsWith("seek:")) {
+                      try {
+                          if (mp != null) mp.seekTo((int) (Double.parseDouble(c.substring(5)) * 1000));
+                          pos = (long) (Double.parseDouble(c.substring(5)) * 1000);
+                          refresh();
+                      } catch (Exception e) { }
+                  } else if (c.startsWith("idx:")) {
+                      int qi = Integer.parseInt(c.substring(4));
+                      for (int x = 0; x < list.size(); x++) if (list.get(x).qi == qi) { goTo(x, 0); break; }
+                  }
+              }
+
+              boolean isNative() {
+                  return nativeMode;
+              }
+
+              /* ---------- native player ---------- */
+
+              private void killPlayer() {
+                  gen++;
+                  if (mp != null) {
+                      try { mp.release(); } catch (Exception e) { }
+                      mp = null;
+                  }
+              }
+
+              private void pausePlayer() {
+                  try { if (mp != null) { pos = mp.getCurrentPosition(); mp.pause(); } } catch (Exception e) { }
+                  playing = false;
+                  refresh();
+              }
+
+              private void resumePlayer() {
+                  try { if (mp != null) { mp.start(); playing = true; } } catch (Exception e) { }
+                  refresh();
+              }
+
+              private void goTo(int idx, long at) {
+                  if (list.isEmpty()) return;
+                  if (idx >= list.size()) idx = loop ? 0 : list.size() - 1;
+                  if (idx < 0) idx = 0;
+                  cur = idx;
+                  playCur(at);
+              }
+
+              private void showTrack() {
+                  Track t = list.get(cur);
+                  title = t.title.isEmpty() ? "Rangtaal" : t.title;
+                  artist = t.artist;
+                  liked = false;
+                  dur = 0;
+                  pos = 0;
+                  if (t.img == null || t.img.isEmpty()) {
+                      imgUrl = "";
+                      art = null;
+                  } else if (!t.img.equals(imgUrl)) {
+                      final String key = t.img;
+                      imgUrl = key;
+                      art = tileCache.get(key);
+                      if (art == null) {
+                          new Thread(new Runnable() {
+                              @Override
+                              public void run() {
+                                  final Bitmap bm = download(key);
+                                  main.post(new Runnable() {
+                                      @Override
+                                      public void run() {
+                                          if (bm != null && key.equals(imgUrl)) {
+                                              art = bm;
+                                              tileCache.put(key, bm);
+                                              refresh();
+                                          }
+                                      }
+                                  });
+                              }
+                          }).start();
+                      }
+                  }
+                  /* the next five songs go to the widget */
+                  int n = Math.min(5, list.size() - cur - 1);
+                  if (n < 0) n = 0;
+                  tileKeys = new String[n];
+                  tileQi = new int[n];
+                  for (int x = 0; x < n; x++) {
+                      tileKeys[x] = list.get(cur + 1 + x).img;
+                      tileQi[x] = list.get(cur + 1 + x).qi;
+                  }
+                  loadTiles();
+              }
+
+              private void playCur(final long at) {
+                  killPlayer();
+                  final int my = gen;
+                  showTrack();
+                  playing = true;
+                  refresh();
+                  try {
+                      mp = new MediaPlayer();
+                      mp.setAudioAttributes(new AudioAttributes.Builder()
+                              .setUsage(AudioAttributes.USAGE_MEDIA)
+                              .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+                      mp.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
+                      mp.setDataSource(list.get(cur).url);
+                      mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                          @Override
+                          public void onPrepared(final MediaPlayer m) {
+                              if (my != gen) return;
+                              errors = 0;
+                              dur = m.getDuration();
+                              if (!firstReady) {
+                                  firstReady = true;
+                                  /* first song after hand-over: stop the web page exactly here, then continue from its position */
+                                  if (posSource != null) {
+                                      posSource.get(new ValueCallback<Long>() {
+                                          @Override
+                                          public void onReceiveValue(Long v) {
+                                              if (my != gen) return;
+                                              startAt(m, v == null || v < 0 ? at : v);
+                                          }
+                                      });
+                                      return;
+                                  }
+                              }
+                              startAt(m, at);
+                          }
+                      });
+                      mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                          @Override
+                          public void onCompletion(MediaPlayer m) {
+                              if (my != gen) return;
+                              if (loop) goTo(cur, 0);
+                              else if (cur + 1 < list.size()) goTo(cur + 1, 0);
+                              else {
+                                  playing = false;
+                                  pos = 0;
+                                  refresh();
+                              }
+                          }
+                      });
+                      mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                          @Override
+                          public boolean onError(MediaPlayer m, int what, int extra) {
+                              if (my != gen) return true;
+                              Diag.log(MusicService.this, "player error " + what + "/" + extra);
+                              if (!firstReady) {
+                                  /* hand-over did not work: give the song back to the web page */
+                                  nativeMode = false;
+                                  killPlayer();
+                                  refresh();
+                                  return true;
+                              }
+                              errors++;
+                              if (errors < 4 && cur + 1 < list.size()) goTo(cur + 1, 0);
+                              else {
+                                  playing = false;
+                                  refresh();
+                              }
+                              return true;
+                          }
+                      });
+                      mp.prepareAsync();
+                  } catch (Exception e) {
+                      Diag.log(this, "player start failed " + e);
+                      if (!firstReady) {
+                          nativeMode = false;
+                          killPlayer();
+                      }
+                  }
+              }
+
+              private void startAt(MediaPlayer m, long at) {
+                  try {
+                      if (at > 0) m.seekTo((int) at);
+                      m.start();
+                      pos = at;
+                      playing = true;
+                      refresh();
+                  } catch (Exception e) {
+                      Diag.log(this, "start failed " + e);
+                  }
+              }
+
+              /* the app went to the background: continue the same songs here. json comes from window.rtSnapshot() */
+              boolean startNative(String json, PosSource ps) {
+                  try {
+                      JSONObject o = new JSONObject(json);
+                      JSONArray items = o.getJSONArray("items");
+                      list.clear();
+                      for (int x = 0; x < items.length(); x++) {
+                          JSONObject it = items.getJSONObject(x);
+                          Track t = new Track();
+                          t.qi = it.optInt("qi", x);
+                          t.url = it.getString("u");
+                          t.title = it.optString("t", "");
+                          t.artist = it.optString("a", "");
+                          t.img = it.optString("m", "");
+                          list.add(t);
+                      }
+                      if (list.isEmpty()) return false;
+                      snapshot = o.optJSONArray("songs") == null ? "[]" : o.getJSONArray("songs").toString();
+                      loop = o.optBoolean("loop", false);
+                      posSource = ps;
+                      firstReady = false;
+                      errors = 0;
+                      nativeMode = true;
+                      cur = 0;
+                      Diag.log(this, "hand-over to native, " + list.size() + " songs");
+                      playCur(o.optLong("pos", 0));
+                      return true;
+                  } catch (Exception e) {
+                      Diag.log(this, "hand-over failed " + e);
+                      nativeMode = false;
+                      return false;
+                  }
+              }
+
+              /* the app is visible again: return state for window.rtBack(), stop the native player */
+              String stopNative() {
+                  if (!nativeMode) return null;
+                  long p = pos;
+                  try { if (mp != null) p = mp.getCurrentPosition(); } catch (Exception e) { }
+                  boolean was = playing;
+                  String out = "";
+                  try {
+                      JSONObject o = new JSONObject();
+                      o.put("k", cur);
+                      o.put("pos", p);
+                      o.put("playing", was);
+                      o.put("songs", new JSONArray(snapshot));
+                      out = o.toString();
+                  } catch (Exception e) {
+                      out = "";
+                  }
+                  nativeMode = false;
+                  killPlayer();
+                  playing = was;
+                  Diag.log(this, "back to web at " + p);
+                  return out;
               }
 
               @Override
@@ -732,18 +1386,6 @@ jobs:
           D=android/app/src/main/java/com/ansh/rangtaal
           R=android/app/src/main/res
           mkdir -p $R/layout $R/xml $R/drawable
-          cat > $R/drawable/ic_w_heart.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#FFFFFFFF" android:pathData="M16.5,3c-1.74,0 -3.41,0.81 -4.5,2.09C10.91,3.81 9.24,3 7.5,3 4.42,3 2,5.42 2,8.5c0,3.78 3.4,6.86 8.55,11.54L12,21.35l1.45,-1.32C18.6,15.36 22,12.28 22,8.5 22,5.42 19.58,3 16.5,3zM12.1,18.55l-0.1,0.1 -0.1,-0.1C7.14,14.24 4,11.39 4,8.5 4,6.5 5.5,5 7.5,5c1.54,0 3.04,0.99 3.57,2.36h1.87C13.46,5.99 14.96,5 16.5,5c2,0 3.5,1.5 3.5,3.5 0,2.89 -3.14,5.74 -7.9,10.05z"/>
-          </vector>
-          EOF
-          cat > $R/drawable/ic_w_heart_on.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#FF2FF3E0" android:pathData="M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z"/>
-          </vector>
-          EOF
           cat > $R/drawable/ic_w_next.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
@@ -753,13 +1395,13 @@ jobs:
           cat > $R/drawable/ic_w_pause.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#FF111111" android:pathData="M6,19h4V5H6v14zm8,-14v14h4V5h-4z"/>
+              <path android:fillColor="#FFFFFFFF" android:pathData="M6,19h4V5H6v14zm8,-14v14h4V5h-4z"/>
           </vector>
           EOF
           cat > $R/drawable/ic_w_play.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#FF111111" android:pathData="M8,5v14l11,-7z"/>
+              <path android:fillColor="#FFFFFFFF" android:pathData="M8,5v14l11,-7z"/>
           </vector>
           EOF
           cat > $R/drawable/ic_w_prev.xml <<'EOF'
@@ -771,14 +1413,14 @@ jobs:
           cat > $R/drawable/rt_play_bg.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-              <solid android:color="#FFFFFFFF"/>
+              <solid android:color="#66FFFFFF"/>
           </shape>
           EOF
           cat > $R/drawable/rt_widget_bg.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:angle="315" android:startColor="#FF244B73" android:endColor="#FF0C1A2B"/>
-              <corners android:radius="28dp"/>
+              <solid android:color="#FF6B6A52"/>
+              <corners android:radius="30dp"/>
           </shape>
           EOF
           cat > $R/layout/rt_widget.xml <<'EOF'
@@ -796,118 +1438,153 @@ jobs:
               <LinearLayout
                   android:layout_width="match_parent"
                   android:layout_height="match_parent"
-                  android:orientation="horizontal"
-                  android:gravity="center_vertical"
-                  android:padding="10dp">
-                  <ImageView
-                      android:id="@+id/w_art"
-                      android:layout_width="88dp"
-                      android:layout_height="88dp"
-                      android:scaleType="centerCrop"
-                      android:src="@mipmap/ic_launcher"/>
+                  android:orientation="vertical"
+                  android:padding="12dp">
                   <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="100dp"
+                      android:orientation="horizontal">
+                      <ImageView
+                          android:id="@+id/w_art"
+                          android:layout_width="100dp"
+                          android:layout_height="100dp"
+                          android:scaleType="centerCrop"
+                          android:src="@mipmap/ic_launcher"/>
+                      <LinearLayout
+                          android:layout_width="0dp"
+                          android:layout_height="match_parent"
+                          android:layout_weight="1"
+                          android:orientation="vertical"
+                          android:paddingStart="12dp">
+                          <LinearLayout
+                              android:id="@+id/w_text"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:orientation="horizontal">
+                              <LinearLayout
+                                  android:layout_width="0dp"
+                                  android:layout_height="wrap_content"
+                                  android:layout_weight="1"
+                                  android:orientation="vertical">
+                                  <TextView
+                                      android:id="@+id/w_title"
+                                      android:layout_width="match_parent"
+                                      android:layout_height="wrap_content"
+                                      android:text="Rangtaal"
+                                      android:textColor="#FFFFFF"
+                                      android:textSize="17sp"
+                                      android:textStyle="bold"
+                                      android:maxLines="1"
+                                      android:ellipsize="end"/>
+                                  <TextView
+                                      android:id="@+id/w_artist"
+                                      android:layout_width="match_parent"
+                                      android:layout_height="wrap_content"
+                                      android:text="Tap to open"
+                                      android:textColor="#D9D9D9"
+                                      android:textSize="14sp"
+                                      android:maxLines="1"
+                                      android:ellipsize="end"/>
+                              </LinearLayout>
+                              <ImageView
+                                  android:id="@+id/w_logo"
+                                  android:layout_width="24dp"
+                                  android:layout_height="24dp"
+                                  android:layout_marginStart="6dp"
+                                  android:scaleType="fitCenter"
+                                  android:src="@mipmap/ic_launcher"/>
+                          </LinearLayout>
+                          <LinearLayout
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="10dp"
+                              android:orientation="horizontal"
+                              android:gravity="center_vertical">
+                      <ImageButton
+                          android:id="@+id/w_prev"
+                          android:layout_width="40dp"
+                          android:layout_height="40dp"
+                          android:padding="8dp"
+                          android:scaleType="fitCenter"
+                          android:background="@android:color/transparent"
+                          android:src="@drawable/ic_w_prev"/>
+                              <ImageButton
+                                  android:id="@+id/w_play"
+                                  android:layout_width="48dp"
+                                  android:layout_height="48dp"
+                                  android:layout_marginStart="18dp"
+                                  android:layout_marginEnd="18dp"
+                                  android:padding="11dp"
+                                  android:scaleType="fitCenter"
+                                  android:background="@drawable/rt_play_bg"
+                                  android:src="@drawable/ic_w_play"/>
+                      <ImageButton
+                          android:id="@+id/w_next"
+                          android:layout_width="40dp"
+                          android:layout_height="40dp"
+                          android:padding="8dp"
+                          android:scaleType="fitCenter"
+                          android:background="@android:color/transparent"
+                          android:src="@drawable/ic_w_next"/>
+                          </LinearLayout>
+                      </LinearLayout>
+                  </LinearLayout>
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="0dp"
+                      android:layout_weight="1"
+                      android:layout_marginTop="10dp"
+                      android:orientation="horizontal">
+                  <ImageButton
+                      android:id="@+id/w_t0"
                       android:layout_width="0dp"
                       android:layout_height="match_parent"
                       android:layout_weight="1"
-                      android:orientation="vertical"
-                      android:paddingStart="12dp"
-                      android:paddingEnd="2dp">
-                      <LinearLayout
-                          android:layout_width="match_parent"
-                          android:layout_height="wrap_content"
-                          android:orientation="horizontal">
-                          <LinearLayout
-                              android:id="@+id/w_text"
-                              android:layout_width="0dp"
-                              android:layout_height="wrap_content"
-                              android:layout_weight="1"
-                              android:orientation="vertical">
-                              <TextView
-                                  android:id="@+id/w_title"
-                                  android:layout_width="match_parent"
-                                  android:layout_height="wrap_content"
-                                  android:text="Rangtaal"
-                                  android:textColor="#FFFFFF"
-                                  android:textSize="16sp"
-                                  android:textStyle="bold"
-                                  android:maxLines="1"
-                                  android:ellipsize="end"/>
-                              <TextView
-                                  android:id="@+id/w_artist"
-                                  android:layout_width="match_parent"
-                                  android:layout_height="wrap_content"
-                                  android:text="Tap to open"
-                                  android:textColor="#B3B3B3"
-                                  android:textSize="13sp"
-                                  android:maxLines="1"
-                                  android:ellipsize="end"/>
-                          </LinearLayout>
-                          <ImageView
-                              android:id="@+id/w_logo"
-                              android:layout_width="20dp"
-                              android:layout_height="20dp"
-                              android:layout_marginStart="6dp"
-                              android:scaleType="fitCenter"
-                              android:src="@mipmap/ic_launcher"/>
-                      </LinearLayout>
-                      <LinearLayout
-                          android:layout_width="match_parent"
-                          android:layout_height="0dp"
-                          android:layout_weight="1"
-                          android:orientation="horizontal"/>
-                      <LinearLayout
-                          android:layout_width="match_parent"
-                          android:layout_height="wrap_content"
-                          android:orientation="horizontal"
-                          android:gravity="center_vertical">
-                          <ImageButton
-                              android:id="@+id/w_like"
-                              android:layout_width="32dp"
-                              android:layout_height="32dp"
-                              android:padding="5dp"
-                              android:scaleType="fitCenter"
-                              android:background="@android:color/transparent"
-                              android:src="@drawable/ic_w_heart"/>
-                          <LinearLayout
-                              android:layout_width="0dp"
-                              android:layout_height="1dp"
-                              android:layout_weight="1"
-                              android:orientation="horizontal"/>
-                          <ImageButton
-                              android:id="@+id/w_prev"
-                              android:layout_width="36dp"
-                              android:layout_height="36dp"
-                              android:padding="6dp"
-                              android:scaleType="fitCenter"
-                              android:background="@android:color/transparent"
-                              android:src="@drawable/ic_w_prev"/>
-                          <LinearLayout
-                              android:layout_width="0dp"
-                              android:layout_height="1dp"
-                              android:layout_weight="1"
-                              android:orientation="horizontal"/>
-                          <ImageButton
-                              android:id="@+id/w_play"
-                              android:layout_width="44dp"
-                              android:layout_height="44dp"
-                              android:padding="10dp"
-                              android:scaleType="fitCenter"
-                              android:background="@drawable/rt_play_bg"
-                              android:src="@drawable/ic_w_play"/>
-                          <LinearLayout
-                              android:layout_width="0dp"
-                              android:layout_height="1dp"
-                              android:layout_weight="1"
-                              android:orientation="horizontal"/>
-                          <ImageButton
-                              android:id="@+id/w_next"
-                              android:layout_width="36dp"
-                              android:layout_height="36dp"
-                              android:padding="6dp"
-                              android:scaleType="fitCenter"
-                              android:background="@android:color/transparent"
-                              android:src="@drawable/ic_w_next"/>
-                      </LinearLayout>
+                      android:layout_marginStart="0dp"
+                      android:padding="0dp"
+                      android:scaleType="centerCrop"
+                      android:background="@android:color/transparent"
+                      android:visibility="invisible"/>
+                  <ImageButton
+                      android:id="@+id/w_t1"
+                      android:layout_width="0dp"
+                      android:layout_height="match_parent"
+                      android:layout_weight="1"
+                      android:layout_marginStart="6dp"
+                      android:padding="0dp"
+                      android:scaleType="centerCrop"
+                      android:background="@android:color/transparent"
+                      android:visibility="invisible"/>
+                  <ImageButton
+                      android:id="@+id/w_t2"
+                      android:layout_width="0dp"
+                      android:layout_height="match_parent"
+                      android:layout_weight="1"
+                      android:layout_marginStart="6dp"
+                      android:padding="0dp"
+                      android:scaleType="centerCrop"
+                      android:background="@android:color/transparent"
+                      android:visibility="invisible"/>
+                  <ImageButton
+                      android:id="@+id/w_t3"
+                      android:layout_width="0dp"
+                      android:layout_height="match_parent"
+                      android:layout_weight="1"
+                      android:layout_marginStart="6dp"
+                      android:padding="0dp"
+                      android:scaleType="centerCrop"
+                      android:background="@android:color/transparent"
+                      android:visibility="invisible"/>
+                  <ImageButton
+                      android:id="@+id/w_t4"
+                      android:layout_width="0dp"
+                      android:layout_height="match_parent"
+                      android:layout_weight="1"
+                      android:layout_marginStart="6dp"
+                      android:padding="0dp"
+                      android:scaleType="centerCrop"
+                      android:background="@android:color/transparent"
+                      android:visibility="invisible"/>
                   </LinearLayout>
               </LinearLayout>
           </FrameLayout>
@@ -916,15 +1593,15 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
               android:minWidth="250dp"
-              android:minHeight="110dp"
+              android:minHeight="180dp"
               android:minResizeWidth="250dp"
-              android:minResizeHeight="110dp"
+              android:minResizeHeight="180dp"
               android:targetCellWidth="4"
-              android:targetCellHeight="2"
+              android:targetCellHeight="3"
               android:updatePeriodMillis="0"
               android:initialLayout="@layout/rt_widget"
               android:previewLayout="@layout/rt_widget"
-              android:resizeMode="vertical"
+              android:resizeMode="horizontal|vertical"
               android:widgetCategory="home_screen"/>
           EOF
           cat > $D/RTWidget.java <<'EOF'
@@ -939,43 +1616,41 @@ jobs:
           import android.graphics.Bitmap;
           import android.graphics.Canvas;
           import android.graphics.Color;
-          import android.graphics.LinearGradient;
           import android.graphics.Paint;
           import android.graphics.PorterDuff;
           import android.graphics.PorterDuffXfermode;
           import android.graphics.RectF;
-          import android.graphics.Shader;
+          import android.net.Uri;
           import android.os.Build;
+          import android.view.View;
           import android.widget.RemoteViews;
 
           public class RTWidget extends AppWidgetProvider {
               static final String A_PREV = "rt.w.prev";
               static final String A_TOGGLE = "rt.w.toggle";
               static final String A_NEXT = "rt.w.next";
-              static final String A_LIKE = "rt.w.like";
+              static final String A_TILE = "rt.w.tile";
 
               static String title = "Rangtaal";
               static String artist = "Tap to open";
               static boolean playing = false;
-              static boolean liked = false;
               static Bitmap art;
-              static Bitmap bg;
-              static int bgColor = 0;
+              static int bgColor = 0xFF6B6A52;
+              static Bitmap[] tiles = new Bitmap[0];
+              static int[] tileQi = new int[0];
 
               private static int flags() {
                   return PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
               }
 
-              private static PendingIntent button(Context c, String action, int code) {
+              private static PendingIntent button(Context c, String action, int code, int qi) {
                   Intent i = new Intent(c, RTWidget.class).setAction(action);
+                  i.putExtra("qi", qi);
+                  i.setData(Uri.parse("rt://w/" + action + "/" + qi));
                   return PendingIntent.getBroadcast(c, code, i, flags());
               }
 
-              private static int shade(int c, float f) {
-                  return Color.rgb((int) (Color.red(c) * f), (int) (Color.green(c) * f), (int) (Color.blue(c) * f));
-              }
-
-              /* main colour of the cover, kept dark and rich like Spotify's widget */
+              /* muted colour from the cover, like Spotify: not too bright, not too saturated */
               private static int tone(Bitmap src) {
                   Bitmap s = Bitmap.createScaledBitmap(src, 16, 16, true);
                   long r = 0, g = 0, b = 0;
@@ -989,34 +1664,21 @@ jobs:
                   }
                   float[] hsv = new float[3];
                   Color.RGBToHSV((int) (r / 256), (int) (g / 256), (int) (b / 256), hsv);
-                  hsv[1] = Math.max(hsv[1], 0.30f);
-                  hsv[2] = Math.min(Math.max(hsv[2], 0.30f), 0.48f);
+                  hsv[1] = Math.min(hsv[1], 0.45f);
+                  hsv[2] = Math.min(Math.max(hsv[2], 0.40f), 0.55f);
                   return Color.HSVToColor(hsv);
               }
 
-              /* smooth gradient from the cover colour to almost black, with big rounded corners */
-              private static Bitmap background(int color) {
-                  int w = 640, h = 280;
-                  Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                  Canvas cv = new Canvas(b);
-                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  p.setShader(new LinearGradient(0, 0, w, h, color, shade(color, 0.42f), Shader.TileMode.CLAMP));
-                  cv.drawRoundRect(new RectF(0, 0, w, h), 56, 56, p);
-                  return b;
-              }
-
-              private static Bitmap squareCrop(Bitmap s) {
-                  int m = Math.min(s.getWidth(), s.getHeight());
-                  return Bitmap.createBitmap(s, (s.getWidth() - m) / 2, (s.getHeight() - m) / 2, m, m);
-              }
-
-              private static Bitmap round(Bitmap src, float rad) {
-                  Bitmap o = Bitmap.createBitmap(src.getWidth(), src.getHeight(), Bitmap.Config.ARGB_8888);
+              private static Bitmap round(Bitmap src, int size, float rad) {
+                  int m = Math.min(src.getWidth(), src.getHeight());
+                  Bitmap sq = Bitmap.createBitmap(src, (src.getWidth() - m) / 2, (src.getHeight() - m) / 2, m, m);
+                  Bitmap sc = Bitmap.createScaledBitmap(sq, size, size, true);
+                  Bitmap o = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
                   Canvas cv = new Canvas(o);
                   Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  cv.drawRoundRect(new RectF(0, 0, src.getWidth(), src.getHeight()), rad, rad, p);
+                  cv.drawRoundRect(new RectF(0, 0, size, size), rad, rad, p);
                   p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
-                  cv.drawBitmap(src, 0, 0, p);
+                  cv.drawBitmap(sc, 0, 0, p);
                   return o;
               }
 
@@ -1025,15 +1687,22 @@ jobs:
                   v.setTextViewText(R.id.w_title, title);
                   v.setTextViewText(R.id.w_artist, artist);
                   v.setImageViewResource(R.id.w_play, playing ? R.drawable.ic_w_pause : R.drawable.ic_w_play);
-                  v.setImageViewResource(R.id.w_like, liked ? R.drawable.ic_w_heart_on : R.drawable.ic_w_heart);
-                  if (bg != null) v.setImageViewBitmap(R.id.w_bg, bg);
-                  else v.setImageViewResource(R.id.w_bg, R.drawable.rt_widget_bg);
+                  v.setInt(R.id.w_bg, "setColorFilter", bgColor);
                   if (art != null) v.setImageViewBitmap(R.id.w_art, art);
                   else v.setImageViewResource(R.id.w_art, R.mipmap.ic_launcher);
-                  v.setOnClickPendingIntent(R.id.w_prev, button(c, A_PREV, 11));
-                  v.setOnClickPendingIntent(R.id.w_play, button(c, A_TOGGLE, 12));
-                  v.setOnClickPendingIntent(R.id.w_next, button(c, A_NEXT, 13));
-                  v.setOnClickPendingIntent(R.id.w_like, button(c, A_LIKE, 14));
+                  v.setOnClickPendingIntent(R.id.w_prev, button(c, A_PREV, 11, 0));
+                  v.setOnClickPendingIntent(R.id.w_play, button(c, A_TOGGLE, 12, 0));
+                  v.setOnClickPendingIntent(R.id.w_next, button(c, A_NEXT, 13, 0));
+                  int[] ids = {R.id.w_t0, R.id.w_t1, R.id.w_t2, R.id.w_t3, R.id.w_t4};
+                  for (int k = 0; k < 5; k++) {
+                      if (k < tiles.length && tiles[k] != null) {
+                          v.setViewVisibility(ids[k], View.VISIBLE);
+                          v.setImageViewBitmap(ids[k], tiles[k]);
+                          v.setOnClickPendingIntent(ids[k], button(c, A_TILE, 20 + k, tileQi[k]));
+                      } else {
+                          v.setViewVisibility(ids[k], View.INVISIBLE);
+                      }
+                  }
                   Intent open = new Intent(c, MainActivity.class);
                   open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                   PendingIntent pi = PendingIntent.getActivity(c, 10, open, flags());
@@ -1043,24 +1712,25 @@ jobs:
                   return v;
               }
 
-              /* called by the music service whenever the song, play state or like state changes */
-              static void update(Context c, String t, String a, boolean p, Bitmap cover, boolean like) {
+              /* called by the music service whenever the song, play state or next songs change */
+              static void update(Context c, String t, String a, boolean p, Bitmap cover, Bitmap[] next, int[] nextQi) {
                   title = t;
                   artist = a;
                   playing = p;
-                  liked = like;
-                  int color;
-                  if (cover == null) {
-                      art = null;
-                      color = 0xFF1B3A5C;
-                  } else {
-                      Bitmap sq = squareCrop(cover);
-                      art = round(Bitmap.createScaledBitmap(sq, 260, 260, true), 30);
-                      color = tone(sq);
-                  }
-                  if (bg == null || color != bgColor) {
-                      bg = background(color);
-                      bgColor = color;
+                  try {
+                      if (cover == null) {
+                          art = null;
+                          bgColor = 0xFF3B4A5C;
+                      } else {
+                          art = round(cover, 280, 34);
+                          bgColor = tone(cover);
+                      }
+                      Bitmap[] tb = new Bitmap[next.length];
+                      for (int k = 0; k < tb.length; k++) tb[k] = next[k] == null ? null : round(next[k], 140, 22);
+                      tiles = tb;
+                      tileQi = nextQi;
+                  } catch (Throwable e) {
+                      tiles = new Bitmap[0];
                   }
                   AppWidgetManager m = AppWidgetManager.getInstance(c);
                   int[] ids = m.getAppWidgetIds(new ComponentName(c, RTWidget.class));
@@ -1079,13 +1749,13 @@ jobs:
                   if (A_PREV.equals(a)) cmd = "prev";
                   else if (A_TOGGLE.equals(a)) cmd = "toggle";
                   else if (A_NEXT.equals(a)) cmd = "next";
-                  else if (A_LIKE.equals(a)) cmd = "like";
+                  else if (A_TILE.equals(a)) cmd = "idx:" + intent.getIntExtra("qi", -1);
                   if (cmd == null) {
                       super.onReceive(c, intent);
                       return;
                   }
-                  if (MainActivity.web != null) {
-                      MainActivity.cmd(cmd);
+                  if (MusicService.inst != null) {
+                      MusicService.inst.command(cmd);
                   } else {
                       try {
                           Intent open = new Intent(c, MainActivity.class);
