@@ -163,6 +163,67 @@ jobs:
           open(P, "w", encoding="utf-8").write(s)
           PY
 
+      - name: Add winter theme (snow and snowfall)
+        run: |
+          cat > winter.html <<'EOF'
+          <style id="rtwinter-css">
+          body.winter{--frost:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' seed='5'/%3E%3CfeColorMatrix values='0 0 0 0 .86 0 0 0 0 .9 0 0 0 0 .95 2.6 0 0 0 -1.05'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+          #wsnow{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:50;display:none}
+          body.winter #wsnow{display:block}
+          body.winter :is(.card,#hero,#stage aside,#search){position:relative}
+          body.winter :is(nav,#bar,.card,#hero,#stage aside,#pc,#search)::before,body.winter :is(nav,#bar,.card,#hero,#stage aside,#pc,#search)::after{content:"";position:absolute;left:0;right:0;top:0;border-radius:inherit;pointer-events:none;z-index:2}
+          body.winter :is(nav,#bar,.card,#hero,#stage aside,#pc,#search)::before{height:5px;background:radial-gradient(ellipse 40px 4px at 20px 0,#e8eef4 60%,#e8eef400 100%),radial-gradient(ellipse 55px 5px at 85px 0,#e8eef4 60%,#e8eef400 100%),radial-gradient(ellipse 35px 3.5px at 140px 0,#e8eef4 60%,#e8eef400 100%),linear-gradient(#dfe7ee 0,#dfe7ee 2px,#dfe7ee00 3.5px);background-size:170px 5px,170px 5px,170px 5px,100% 5px;background-repeat:repeat-x;filter:drop-shadow(0 1px 1px #0009);opacity:.95}
+          body.winter :is(nav,#bar,.card,#hero,#stage aside,#pc,#search)::after{height:46px;background:var(--frost);background-size:60px 60px;opacity:.85;-webkit-mask-image:radial-gradient(ellipse 80px 46px at 0 0,#000 10%,#0000 75%),radial-gradient(ellipse 80px 46px at 100% 0,#000 10%,#0000 75%);mask-image:radial-gradient(ellipse 80px 46px at 0 0,#000 10%,#0000 75%),radial-gradient(ellipse 80px 46px at 100% 0,#000 10%,#0000 75%)}
+          @media(max-width:700px){body.winter nav::before,body.winter nav::after{top:-6px}}
+          </style>
+          <script>
+          (()=>{
+           let on=true;try{on=localStorage.getItem('rtWinter')!=='0'}catch(e){}
+           const B=document.body,cv=document.createElement('canvas');cv.id='wsnow';B.append(cv);
+           const cx=cv.getContext('2d');let W=0,H=0,raf=0,flakes=[];
+           const size=()=>{W=cv.width=innerWidth;H=cv.height=innerHeight;
+            const n=W<700?70:110;flakes=Array.from({length:n},()=>({x:Math.random()*W,y:Math.random()*H,r:.7+Math.random()*1.3,v:.25+Math.random()*.55,a:Math.random()*6.28,w:.4+Math.random(),o:.45+Math.random()*.5}));};
+           let last=0;
+           const draw=t=>{
+            raf=requestAnimationFrame(draw);
+            if(t-last<33)return;last=t;
+            cx.clearRect(0,0,W,H);
+            cx.fillStyle='#fff';
+            for(const f of flakes){
+             f.y+=f.v;f.a+=.01*f.w;f.x+=Math.sin(f.a)*.35+.08;
+             if(f.y>H+4){f.y=-4;f.x=Math.random()*W}
+             if(f.x>W+4)f.x=-4;
+             cx.globalAlpha=f.o;cx.beginPath();cx.arc(f.x,f.y,f.r,0,6.3);cx.fill();
+            }
+           };
+           const run=()=>{cancelAnimationFrame(raf);raf=0;if(on&&!document.hidden){size();raf=requestAnimationFrame(draw)}};
+           const set=v=>{on=v;B.classList.toggle('winter',on);try{localStorage.setItem('rtWinter',on?'1':'0')}catch(e){}run()};
+           addEventListener('resize',()=>{if(on)size()});
+           document.addEventListener('visibilitychange',run);
+           B.classList.toggle('winter',on);run();
+           /* on/off lives in the customisation options, next to Theme and Falling effect */
+           let tries=0;
+           const mount=()=>{
+            const f=document.getElementById('fall');
+            if(!f){if(tries++<20)setTimeout(mount,500);return}
+            if(document.getElementById('wsel'))return;
+            const s=document.createElement('select');s.id='wsel';s.setAttribute('aria-label','Winter theme');
+            s.innerHTML='<option value="1">Winter theme: On</option><option value="0">Winter theme: Off</option>';
+            s.value=on?'1':'0';s.onchange=e=>set(e.target.value==='1');
+            f.after(s);
+           };
+           mount();
+          })();
+          </script>
+          EOF
+          python3 - <<'PY'
+          s = open('www/index.html', encoding='utf-8').read()
+          w = open('winter.html', encoding='utf-8').read()
+          i = s.rfind('</body>')
+          s = s[:i] + w + '\n' + s[i:] if i >= 0 else s + w
+          open('www/index.html', 'w', encoding='utf-8').write(s)
+          PY
+
       - name: Connect the web page to notification controls
         run: |
           cat > bridge.js <<'EOF'
@@ -1395,13 +1456,13 @@ jobs:
           cat > $R/drawable/ic_w_pause.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#FFFFFFFF" android:pathData="M6,19h4V5H6v14zm8,-14v14h4V5h-4z"/>
+              <path android:fillColor="#FF111111" android:pathData="M6,19h4V5H6v14zm8,-14v14h4V5h-4z"/>
           </vector>
           EOF
           cat > $R/drawable/ic_w_play.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#FFFFFFFF" android:pathData="M8,5v14l11,-7z"/>
+              <path android:fillColor="#FF111111" android:pathData="M8,5v14l11,-7z"/>
           </vector>
           EOF
           cat > $R/drawable/ic_w_prev.xml <<'EOF'
@@ -1413,7 +1474,7 @@ jobs:
           cat > $R/drawable/rt_play_bg.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-              <solid android:color="#66FFFFFF"/>
+              <solid android:color="#FFFFFFFF"/>
           </shape>
           EOF
           cat > $R/drawable/rt_widget_bg.xml <<'EOF'
@@ -1442,13 +1503,16 @@ jobs:
                   android:padding="12dp">
                   <LinearLayout
                       android:layout_width="match_parent"
-                      android:layout_height="100dp"
+                      android:layout_height="0dp"
+                      android:layout_weight="5"
                       android:orientation="horizontal">
                       <ImageView
                           android:id="@+id/w_art"
-                          android:layout_width="100dp"
-                          android:layout_height="100dp"
-                          android:scaleType="centerCrop"
+                          android:layout_width="wrap_content"
+                          android:layout_height="match_parent"
+                          android:maxHeight="150dp"
+                          android:adjustViewBounds="true"
+                          android:scaleType="fitCenter"
                           android:src="@mipmap/ic_launcher"/>
                       <LinearLayout
                           android:layout_width="0dp"
@@ -1488,114 +1552,111 @@ jobs:
                               </LinearLayout>
                               <ImageView
                                   android:id="@+id/w_logo"
-                                  android:layout_width="24dp"
-                                  android:layout_height="24dp"
+                                  android:layout_width="26dp"
+                                  android:layout_height="26dp"
                                   android:layout_marginStart="6dp"
                                   android:scaleType="fitCenter"
-                                  android:src="@mipmap/ic_launcher"/>
+                                  android:src="@mipmap/ic_launcher_round"/>
                           </LinearLayout>
+                          <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
                           <LinearLayout
                               android:layout_width="match_parent"
                               android:layout_height="wrap_content"
-                              android:layout_marginTop="10dp"
                               android:orientation="horizontal"
                               android:gravity="center_vertical">
-                      <ImageButton
-                          android:id="@+id/w_prev"
-                          android:layout_width="40dp"
-                          android:layout_height="40dp"
-                          android:padding="8dp"
-                          android:scaleType="fitCenter"
-                          android:background="@android:color/transparent"
-                          android:src="@drawable/ic_w_prev"/>
+                              <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+                              <ImageButton
+                                  android:id="@+id/w_prev"
+                                  android:layout_width="40dp"
+                                  android:layout_height="40dp"
+                                  android:padding="8dp"
+                                  android:scaleType="fitCenter"
+                                  android:background="@android:color/transparent"
+                                  android:src="@drawable/ic_w_prev"/>
+                              <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
                               <ImageButton
                                   android:id="@+id/w_play"
-                                  android:layout_width="48dp"
-                                  android:layout_height="48dp"
-                                  android:layout_marginStart="18dp"
-                                  android:layout_marginEnd="18dp"
+                                  android:layout_width="46dp"
+                                  android:layout_height="46dp"
                                   android:padding="11dp"
                                   android:scaleType="fitCenter"
                                   android:background="@drawable/rt_play_bg"
                                   android:src="@drawable/ic_w_play"/>
-                      <ImageButton
-                          android:id="@+id/w_next"
-                          android:layout_width="40dp"
-                          android:layout_height="40dp"
-                          android:padding="8dp"
-                          android:scaleType="fitCenter"
-                          android:background="@android:color/transparent"
-                          android:src="@drawable/ic_w_next"/>
+                              <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+                              <ImageButton
+                                  android:id="@+id/w_next"
+                                  android:layout_width="40dp"
+                                  android:layout_height="40dp"
+                                  android:padding="8dp"
+                                  android:scaleType="fitCenter"
+                                  android:background="@android:color/transparent"
+                                  android:src="@drawable/ic_w_next"/>
+                              <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
                           </LinearLayout>
                       </LinearLayout>
                   </LinearLayout>
                   <LinearLayout
-                      android:layout_width="match_parent"
-                      android:layout_height="0dp"
-                      android:layout_weight="1"
-                      android:gravity="center_vertical"
-                      android:orientation="vertical">
-                  <LinearLayout
                       android:id="@+id/w_row"
                       android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
+                      android:layout_height="0dp"
+                      android:layout_weight="3"
+                      android:layout_marginTop="10dp"
+                      android:gravity="center_vertical"
                       android:orientation="horizontal">
-                  <ImageButton
-                      android:id="@+id/w_t0"
-                      android:layout_width="0dp"
-                      android:layout_height="wrap_content"
-                      android:adjustViewBounds="true"
-                      android:layout_weight="1"
-                      android:layout_marginStart="0dp"
-                      android:padding="0dp"
-                      android:scaleType="fitCenter"
-                      android:background="@android:color/transparent"
-                      android:visibility="invisible"/>
-                  <ImageButton
-                      android:id="@+id/w_t1"
-                      android:layout_width="0dp"
-                      android:layout_height="wrap_content"
-                      android:adjustViewBounds="true"
-                      android:layout_weight="1"
-                      android:layout_marginStart="6dp"
-                      android:padding="0dp"
-                      android:scaleType="fitCenter"
-                      android:background="@android:color/transparent"
-                      android:visibility="invisible"/>
-                  <ImageButton
-                      android:id="@+id/w_t2"
-                      android:layout_width="0dp"
-                      android:layout_height="wrap_content"
-                      android:adjustViewBounds="true"
-                      android:layout_weight="1"
-                      android:layout_marginStart="6dp"
-                      android:padding="0dp"
-                      android:scaleType="fitCenter"
-                      android:background="@android:color/transparent"
-                      android:visibility="invisible"/>
-                  <ImageButton
-                      android:id="@+id/w_t3"
-                      android:layout_width="0dp"
-                      android:layout_height="wrap_content"
-                      android:adjustViewBounds="true"
-                      android:layout_weight="1"
-                      android:layout_marginStart="6dp"
-                      android:padding="0dp"
-                      android:scaleType="fitCenter"
-                      android:background="@android:color/transparent"
-                      android:visibility="invisible"/>
-                  <ImageButton
-                      android:id="@+id/w_t4"
-                      android:layout_width="0dp"
-                      android:layout_height="wrap_content"
-                      android:adjustViewBounds="true"
-                      android:layout_weight="1"
-                      android:layout_marginStart="6dp"
-                      android:padding="0dp"
-                      android:scaleType="fitCenter"
-                      android:background="@android:color/transparent"
-                      android:visibility="invisible"/>
-                  </LinearLayout>
+                          <ImageButton
+                              android:id="@+id/w_t0"
+                              android:layout_width="wrap_content"
+                              android:layout_height="match_parent"
+                              android:maxHeight="96dp"
+                              android:adjustViewBounds="true"
+                              android:padding="0dp"
+                              android:scaleType="fitCenter"
+                              android:background="@android:color/transparent"
+                              android:visibility="invisible"/>
+                          <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+                          <ImageButton
+                              android:id="@+id/w_t1"
+                              android:layout_width="wrap_content"
+                              android:layout_height="match_parent"
+                              android:maxHeight="96dp"
+                              android:adjustViewBounds="true"
+                              android:padding="0dp"
+                              android:scaleType="fitCenter"
+                              android:background="@android:color/transparent"
+                              android:visibility="invisible"/>
+                          <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+                          <ImageButton
+                              android:id="@+id/w_t2"
+                              android:layout_width="wrap_content"
+                              android:layout_height="match_parent"
+                              android:maxHeight="96dp"
+                              android:adjustViewBounds="true"
+                              android:padding="0dp"
+                              android:scaleType="fitCenter"
+                              android:background="@android:color/transparent"
+                              android:visibility="invisible"/>
+                          <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+                          <ImageButton
+                              android:id="@+id/w_t3"
+                              android:layout_width="wrap_content"
+                              android:layout_height="match_parent"
+                              android:maxHeight="96dp"
+                              android:adjustViewBounds="true"
+                              android:padding="0dp"
+                              android:scaleType="fitCenter"
+                              android:background="@android:color/transparent"
+                              android:visibility="invisible"/>
+                          <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+                          <ImageButton
+                              android:id="@+id/w_t4"
+                              android:layout_width="wrap_content"
+                              android:layout_height="match_parent"
+                              android:maxHeight="96dp"
+                              android:adjustViewBounds="true"
+                              android:padding="0dp"
+                              android:scaleType="fitCenter"
+                              android:background="@android:color/transparent"
+                              android:visibility="invisible"/>
                   </LinearLayout>
               </LinearLayout>
           </FrameLayout>
@@ -1604,9 +1665,9 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
               android:minWidth="250dp"
-              android:minHeight="180dp"
+              android:minHeight="170dp"
               android:minResizeWidth="250dp"
-              android:minResizeHeight="180dp"
+              android:minResizeHeight="170dp"
               android:targetCellWidth="4"
               android:targetCellHeight="3"
               android:updatePeriodMillis="0"
@@ -1873,179 +1934,4 @@ jobs:
               private static RemoteViews build(Context c) {
                   RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.rt_widget);
                   v.setTextViewText(R.id.w_title, title);
-                  v.setTextViewText(R.id.w_artist, artist);
-                  v.setImageViewResource(R.id.w_play, playing ? R.drawable.ic_w_pause : R.drawable.ic_w_play);
-                  SharedPreferences sp = c.getSharedPreferences("rtw", Context.MODE_PRIVATE);
-                  int custom = sp.getInt("color", 0);
-                  v.setInt(R.id.w_bg, "setColorFilter", custom != 0 ? custom : bgColor);
-                  v.setInt(R.id.w_bg, "setImageAlpha", 255 * sp.getInt("alpha", 100) / 100);
-                  v.setViewVisibility(R.id.w_row, sp.getBoolean("tiles", true) ? View.VISIBLE : View.GONE);
-                  if (art != null) v.setImageViewBitmap(R.id.w_art, art);
-                  else v.setImageViewResource(R.id.w_art, R.mipmap.ic_launcher);
-                  v.setOnClickPendingIntent(R.id.w_prev, button(c, A_PREV, 11, 0));
-                  v.setOnClickPendingIntent(R.id.w_play, button(c, A_TOGGLE, 12, 0));
-                  v.setOnClickPendingIntent(R.id.w_next, button(c, A_NEXT, 13, 0));
-                  int[] ids = {R.id.w_t0, R.id.w_t1, R.id.w_t2, R.id.w_t3, R.id.w_t4};
-                  for (int k = 0; k < 5; k++) {
-                      if (k < tiles.length && tiles[k] != null) {
-                          v.setViewVisibility(ids[k], View.VISIBLE);
-                          v.setImageViewBitmap(ids[k], tiles[k]);
-                          v.setOnClickPendingIntent(ids[k], button(c, A_TILE, 20 + k, tileQi[k]));
-                      } else {
-                          v.setViewVisibility(ids[k], View.INVISIBLE);
-                      }
-                  }
-                  Intent open = new Intent(c, MainActivity.class);
-                  open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                  PendingIntent pi = PendingIntent.getActivity(c, 10, open, flags());
-                  v.setOnClickPendingIntent(R.id.w_art, pi);
-                  v.setOnClickPendingIntent(R.id.w_text, pi);
-                  v.setOnClickPendingIntent(R.id.w_logo, pi);
-                  return v;
-              }
-
-              /* called by the music service whenever the song, play state or next songs change */
-              static void update(Context c, String t, String a, boolean p, Bitmap cover, Bitmap[] next, int[] nextQi) {
-                  title = t;
-                  artist = a;
-                  playing = p;
-                  try {
-                      if (cover == null) {
-                          art = null;
-                          bgColor = 0xFF3B4A5C;
-                      } else {
-                          art = round(cover, 280, 34);
-                          bgColor = tone(cover);
-                      }
-                      Bitmap[] tb = new Bitmap[next.length];
-                      for (int k = 0; k < tb.length; k++) tb[k] = next[k] == null ? null : round(next[k], 140, 22);
-                      tiles = tb;
-                      tileQi = nextQi;
-                  } catch (Throwable e) {
-                      tiles = new Bitmap[0];
-                  }
-                  AppWidgetManager m = AppWidgetManager.getInstance(c);
-                  int[] ids = m.getAppWidgetIds(new ComponentName(c, RTWidget.class));
-                  if (ids.length > 0) m.updateAppWidget(ids, build(c));
-              }
-
-              static void refreshAll(Context c) {
-                  AppWidgetManager m = AppWidgetManager.getInstance(c);
-                  int[] ids = m.getAppWidgetIds(new ComponentName(c, RTWidget.class));
-                  if (ids.length > 0) m.updateAppWidget(ids, build(c));
-              }
-
-              @Override
-              public void onUpdate(Context c, AppWidgetManager m, int[] ids) {
-                  for (int id : ids) m.updateAppWidget(id, build(c));
-              }
-
-              @Override
-              public void onReceive(Context c, Intent intent) {
-                  String a = intent.getAction();
-                  String cmd = null;
-                  if (A_PREV.equals(a)) cmd = "prev";
-                  else if (A_TOGGLE.equals(a)) cmd = "toggle";
-                  else if (A_NEXT.equals(a)) cmd = "next";
-                  else if (A_TILE.equals(a)) cmd = "idx:" + intent.getIntExtra("qi", -1);
-                  if (cmd == null) {
-                      super.onReceive(c, intent);
-                      return;
-                  }
-                  if (MusicService.inst != null) {
-                      MusicService.inst.command(cmd);
-                  } else {
-                      try {
-                          Intent open = new Intent(c, MainActivity.class);
-                          open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                          c.startActivity(open);
-                      } catch (Exception e) {
-                          /* the app could not be opened from the background */
-                      }
-                  }
-              }
-          }
-          EOF
-
-      - name: Permissions and full app icon
-        run: |
-          python3 - <<'PY'
-          p = "android/app/src/main/AndroidManifest.xml"
-          s = open(p, encoding="utf-8").read()
-          perms = """    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
-              <uses-permission android:name="android.permission.WAKE_LOCK" />
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-          """
-          s = s.replace("<application", perms + "\n    <application", 1)
-          svc = '    <service android:name=".MusicService" android:exported="false" android:foregroundServiceType="mediaPlayback" />\n'
-          svc += '    <receiver android:name=".RTWidget" android:exported="true">\n'
-          svc += '        <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>\n'
-          svc += '        <meta-data android:name="android.appwidget.provider" android:resource="@xml/rt_widget_info" />\n'
-          svc += '    </receiver>\n'
-          svc += '    <activity android:name=".RTWidgetConfig" android:exported="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" /></intent-filter></activity>\n'
-          s = s.replace("</application>", svc + "    </application>", 1)
-          open(p, "w", encoding="utf-8").write(s)
-          import re
-          sp = "android/app/src/main/res/values/styles.xml"
-          t = open(sp, encoding="utf-8").read()
-          add = '''
-              <item name="android:windowFullscreen">true</item>
-              <item name="android:windowBackground">#1B1614</item>
-              <item name="android:statusBarColor">@android:color/transparent</item>
-              <item name="android:navigationBarColor">@android:color/transparent</item>
-              <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>'''
-          t, n = re.subn(r'(<style name="AppTheme\.NoActionBar"[^>]*>)', lambda m: m.group(1) + add, t, count=1)
-          print("theme patched:", n)
-          open(sp, "w", encoding="utf-8").write(t)
-          PY
-          R=android/app/src/main/res
-          # background colour taken from the logo itself, so the icon fills the whole shape
-          BG=$(convert icon.src -crop 1x1+130+130 +repage txt:- | grep -o '#[0-9A-Fa-f]\{6\}' | head -1)
-          BG=${BG:-#06101F}
-          echo "Icon background: $BG"
-          mkdir -p $R/values $R/mipmap-anydpi-v26 $R/drawable
-          cat > $R/values/ic_launcher_background.xml <<EOF
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <color name="ic_launcher_background">$BG</color>
-          </resources>
-          EOF
-          for n in ic_launcher ic_launcher_round; do
-          cat > $R/mipmap-anydpi-v26/$n.xml <<EOF
-          <?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@color/ic_launcher_background"/>
-              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
-          </adaptive-icon>
-          EOF
-          done
-          # square centre of the logo (rounded corners cut off) for the icon layers
-          convert icon.src -crop 800x800+112+112 +repage icon.core.png
-          # name:legacy size:adaptive canvas:logo size inside it (logo kept small and fully inside the circle)
-          for spec in mdpi:48:108:58 hdpi:72:162:87 xhdpi:96:216:117 xxhdpi:144:324:175 xxxhdpi:192:432:233; do
-            IFS=: read d legacy canvas fg <<< "$spec"
-            mkdir -p $R/mipmap-$d
-            for n in ic_launcher ic_launcher_round; do
-              convert icon.core.png -resize ${legacy}x${legacy} $R/mipmap-$d/$n.png
-            done
-            convert icon.core.png -resize ${fg}x${fg} -background none -gravity center -extent ${canvas}x${canvas} $R/mipmap-$d/ic_launcher_foreground.png
-          done
-          # white logo shape for the notification status icon
-          convert icon.core.png -resize 96x96 -colorspace Gray -level 10%,35% -write mpr:g +delete \( mpr:g -fill white -colorize 100 \) mpr:g -compose CopyOpacity -composite $R/drawable/ic_stat.png
-
-      - name: Sync web files
-        run: npx cap sync android
-
-      - name: Build APK
-        working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Rangtaal-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+                  v.setTextViewText(R.id.w_artist, artis
